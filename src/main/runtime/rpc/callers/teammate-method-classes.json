@@ -671,6 +671,7 @@
     "orchestration.dispatchShow",
     "orchestration.federationAck",
     "orchestration.federationFleetSnapshot",
+    "orchestration.federationWorkerUsage",
     "orchestration.federationImport",
     "orchestration.federationPull",
     "orchestration.federationRead",

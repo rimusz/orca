@@ -52,7 +52,8 @@ export async function collectAutomationRunUsage({
       providerSessionId:
         run.sessionKind === 'chat' ? chatProviderSessionId(run.chatSessionId, provider) : null,
       startedAt: run.startedAt,
-      completedAt: collectedAt
+      completedAt: collectedAt,
+      chatSessionId: run.sessionKind === 'chat' ? run.chatSessionId : null
     },
     { claudeUsage, codexUsage }
   )

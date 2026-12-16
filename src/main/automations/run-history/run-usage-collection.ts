@@ -9,6 +9,7 @@ import { AutomationRunNotFoundError } from '../../persistence/scheduling-automat
 import type { AutomationRunWriter } from './run-writer'
 import {
   agentUsageProvider,
+  chatCreatedAt,
   chatProviderSessionId,
   collectAgentWindowUsage,
   unavailableAgentUsage
@@ -43,22 +44,38 @@ export async function collectAutomationRunUsage({
       'Remote automation usage is not available from local usage logs.'
     )
   }
+  const chatSessionId = run.sessionKind === 'chat' ? run.chatSessionId : null
+  // Grok and agy are read over a time window of the chat; in a chat that had turns before the run,
+  // a turn queued ahead of the run's would fall inside it.
+  const chatCreated = chatCreatedAt(chatSessionId)
+  if (
+    (provider === 'grok' || provider === 'antigravity') &&
+    chatCreated !== null &&
+    chatCreated < run.createdAt
+  ) {
+    return unavailableAgentUsage(
+      collectedAt,
+      provider,
+      'ambiguous_session',
+      "This run shared its chat with earlier turns, so its own tokens can't be told apart."
+    )
+  }
   const usage = await collectAgentWindowUsage(
     automation.agentId,
     {
       worktreeId: run.workspaceId,
       terminalSessionId: run.terminalSessionId,
       // The run's chat record names the provider's session id, which the usage index keys exactly (#55925).
-      providerSessionId:
-        run.sessionKind === 'chat' ? chatProviderSessionId(run.chatSessionId, provider) : null,
+      providerSessionId: chatProviderSessionId(chatSessionId, provider),
       startedAt: run.startedAt,
       completedAt: collectedAt,
-      chatSessionId: run.sessionKind === 'chat' ? run.chatSessionId : null
+      chatSessionId
     },
     { claudeUsage, codexUsage }
   )
-  // A chat run's session is matched only when it began within the run; a terminal run may have been
-  // sent to an agent already running there, so the summary infers that from earlier runs.
+  // A chat run had its provider session to itself: it began within the run, or in a chat made for it.
+  // A terminal run may have been sent to an agent already running there, so the summary infers that
+  // from earlier runs.
   return usage.status === 'known' && run.sessionKind === 'chat'
     ? { ...usage, continuedSession: false }
     : usage

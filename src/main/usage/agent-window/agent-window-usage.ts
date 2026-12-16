@@ -1,6 +1,7 @@
 import type { AutomationUsageClient } from '../../../shared/backend/backend-service-contract'
 import type { AutomationRunUsage } from '../../../shared/automations/history/automation-run'
 import { agentSessionProviderHandleChainHead } from '../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
+import type { AgentSessionConversationView } from '../../../shared/agent-session/lifecycle/leases/agent-session-conversation-view'
 import { readAgentSessionRecordStore } from '../../runtime/orchestration/addressing/session-lineage/structured-session-lineage'
 import { CHAT_RESPONSE_LEDGER_STARTED_AT, sumChatResponseUsage } from './chat-response-usage-ledger'
 import { readAntigravityWindowUsage } from './antigravity-transcript-usage'
@@ -62,6 +63,39 @@ export function chatProviderSessionId(
 
 const PROVIDER_LABEL = { claude: 'Claude', codex: 'Codex' } as const
 
+/** Sums the live per-response usage Orca kept for these provider sessions (Grok's chats, and Claude
+ *  and Codex bot chats); unknown when it saw none. */
+function ledgerWindowUsage(
+  provider: 'claude' | 'codex' | 'grok',
+  ids: readonly string[],
+  from: number,
+  to: number
+): AutomationRunUsage {
+  const sum = sumChatResponseUsage(ids, from, to)
+  if (!sum.complete) {
+    return unavailableAgentUsage(
+      Date.now(),
+      provider,
+      'no_matching_session',
+      'Orca kept too many responses to hold all of this window.'
+    )
+  }
+  if (sum.responses === 0) {
+    return unavailableAgentUsage(
+      Date.now(),
+      provider,
+      'no_matching_session',
+      'Orca saw no responses in this window (it keeps them only while it runs).'
+    )
+  }
+  return knownUsage(provider, null, ids.at(-1) ?? null, {
+    input: sum.inputTokens,
+    cacheRead: sum.cacheReadInputTokens,
+    cacheWrite: provider === 'codex' ? null : sum.cacheCreationInputTokens,
+    output: sum.outputTokens
+  })
+}
+
 /** Grok reports each response's usage only on its chat stream, which Orca keeps while it runs. */
 function grokWindowUsage(input: AgentWindowUsageInput): AutomationRunUsage {
   const ids = chatProviderSessionIds(input.chatSessionId, 'grok')
@@ -82,48 +116,20 @@ function grokWindowUsage(input: AgentWindowUsageInput): AutomationRunUsage {
       'This window began before Orca started, and Grok responses are kept only while Orca runs.'
     )
   }
-  const sum = sumChatResponseUsage(ids, input.startedAt, windowEnd(input, input.completedAt))
-  if (!sum.complete) {
-    return unavailableAgentUsage(
-      Date.now(),
-      'grok',
-      'no_matching_session',
-      'Orca kept too many Grok responses to hold all of this window.'
-    )
-  }
-  if (sum.responses === 0) {
-    return unavailableAgentUsage(
-      Date.now(),
-      'grok',
-      'no_matching_session',
-      'Orca saw no Grok responses in this window (usage is kept only while Orca runs).'
-    )
-  }
-  return knownUsage('grok', null, ids.at(-1) ?? null, {
-    input: sum.inputTokens,
-    cacheRead: sum.cacheReadInputTokens,
-    cacheWrite: sum.cacheCreationInputTokens,
-    output: sum.outputTokens
-  })
+  return ledgerWindowUsage('grok', ids, input.startedAt, windowEnd(input, input.completedAt))
 }
 
 /** Antigravity writes each step's tokens to the conversation's transcript. */
-async function antigravityWindowUsage(input: AgentWindowUsageInput): Promise<AutomationRunUsage> {
-  const ids = chatProviderSessionIds(input.chatSessionId, 'antigravity')
-  const chat = input.chatSessionId
-    ? readAgentSessionRecordStore()?.getRecord(input.chatSessionId)
-    : null
-  const { startedAt, completedAt } = input
-  if (!chat || ids.length === 0 || startedAt === null || completedAt === null) {
-    return unavailableAgentUsage(
-      Date.now(),
-      'antigravity',
-      'no_matching_session',
-      'Antigravity usage is read for Orca chats only; a terminal run names no conversation.'
-    )
-  }
+async function antigravityTranscriptWindowUsage(
+  chat: AgentSessionConversationView,
+  ids: readonly string[],
+  from: number,
+  to: number,
+  /** Count a step stamped in the window's first second; off for back-to-back turn windows. */
+  takeFirstSecond = true
+): Promise<AutomationRunUsage> {
   const sums = await Promise.all(
-    ids.map((id) => readAntigravityWindowUsage(chat, id, startedAt, windowEnd(input, completedAt)))
+    ids.map((id) => readAntigravityWindowUsage(chat, id, from, to, takeFirstSecond))
   )
   // Keep each sum beside its conversation so the result names one that wrote steps.
   const found = ids.flatMap((id, index) => {
@@ -146,6 +152,48 @@ async function antigravityWindowUsage(input: AgentWindowUsageInput): Promise<Aut
     cacheWrite: null,
     output: found.reduce((total, { sum }) => total + sum.outputTokens, 0)
   })
+}
+
+function antigravityWindowUsage(input: AgentWindowUsageInput): Promise<AutomationRunUsage> {
+  const ids = chatProviderSessionIds(input.chatSessionId, 'antigravity')
+  const chat = input.chatSessionId
+    ? readAgentSessionRecordStore()?.getRecord(input.chatSessionId)
+    : null
+  const { startedAt, completedAt } = input
+  if (!chat || ids.length === 0 || startedAt === null || completedAt === null) {
+    return Promise.resolve(
+      unavailableAgentUsage(
+        Date.now(),
+        'antigravity',
+        'no_matching_session',
+        'Antigravity usage is read for Orca chats only; a terminal run names no conversation.'
+      )
+    )
+  }
+  return antigravityTranscriptWindowUsage(chat, ids, startedAt, windowEnd(input, completedAt))
+}
+
+/** One chat turn's tokens: each provider's per-response meter, kept live or in agy's transcript. */
+export async function collectChatTurnUsage(
+  chatSessionId: string,
+  from: number,
+  to: number
+): Promise<AutomationRunUsage> {
+  const record = readAgentSessionRecordStore()?.getRecord(chatSessionId)
+  const provider = agentUsageProvider(record?.provider)
+  if (!record || !provider) {
+    return unavailableAgentUsage(
+      Date.now(),
+      null,
+      'provider_unsupported',
+      'This agent does not report usage to Orca yet.'
+    )
+  }
+  const ids = chatProviderSessionIds(chatSessionId, provider)
+  // A chat's turns are back to back: a step belongs to the turn whose window holds its stamp.
+  return provider === 'antigravity'
+    ? antigravityTranscriptWindowUsage(record, ids, from, to, false)
+    : ledgerWindowUsage(provider, ids, from, to)
 }
 
 /** One agent's tokens over a time window of its session, from the provider's usage records. */
@@ -179,7 +227,7 @@ export async function collectAgentWindowUsage(
       `${label} usage store is unavailable.`
     )
   }
-  return client
+  const usage = await client
     .getAutomationRunUsage(input)
     .catch(() =>
       unavailableAgentUsage(
@@ -189,4 +237,28 @@ export async function collectAgentWindowUsage(
         `${label} usage was unavailable when this run finished.`
       )
     )
+  if (usage.unavailableReason !== 'usage_not_enabled') {
+    return usage
+  }
+  const live = liveChatWindowUsage(provider, input)
+  return live?.status === 'known' ? live : usage
+}
+
+/** With usage tracking off, a chat run's tokens from the per-response meters Orca kept while it ran,
+ *  as bot chat turns read them; null when the run was no chat or began before Orca started. */
+function liveChatWindowUsage(
+  provider: 'claude' | 'codex',
+  input: AgentWindowUsageInput
+): AutomationRunUsage | null {
+  const ids = chatProviderSessionIds(input.chatSessionId, provider)
+  const { startedAt, completedAt } = input
+  if (
+    ids.length === 0 ||
+    startedAt === null ||
+    completedAt === null ||
+    startedAt < CHAT_RESPONSE_LEDGER_STARTED_AT
+  ) {
+    return null
+  }
+  return ledgerWindowUsage(provider, ids, startedAt, windowEnd(input, completedAt))
 }

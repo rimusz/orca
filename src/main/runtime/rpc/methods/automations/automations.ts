@@ -28,6 +28,7 @@ import {
 } from './runs-in-caller-chat'
 import type { Automation } from '../../../../../shared/automations/automation-definition'
 import { onceClaimed } from '../../../../../shared/automation-once'
+import { AUTOMATION_PROMPT_CACHE_STATS_METHOD } from './automation-prompt-cache-stats'
 
 function mutationOwner(
   id: string,
@@ -80,6 +81,7 @@ function refuseFromLookAround(callerSessionId: string | undefined, context: RpcC
 }
 
 export const AUTOMATION_METHODS = [
+  AUTOMATION_PROMPT_CACHE_STATS_METHOD,
   defineMethod({
     name: 'automation.list',
     permission: 'workspace',

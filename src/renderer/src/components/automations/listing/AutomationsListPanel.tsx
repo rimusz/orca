@@ -340,8 +340,6 @@ export function AutomationsListPanel(props: AutomationsListPanelProps): React.JS
             listFilter={listFilter}
             onListFilterChange={onListFilterChange}
             hostEntries={hostFilterMenu.hosts}
-            listItems={sortedListItems}
-            desktopAliasEnvironmentId={hostCatalog.desktopAliasEnvironmentId}
           />
         }
       />

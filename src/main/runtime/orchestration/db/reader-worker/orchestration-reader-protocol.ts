@@ -108,7 +108,7 @@ export type OrchestrationReads = {
     value: WorkerDispatchUsage[]
   }
   botTurnLastEndedAt: {
-    args: { sessionId: string }
+    args: { sessionId: string; before: number }
     value: number | null
   }
   botTurnPromptCache: {

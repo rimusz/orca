@@ -112,7 +112,7 @@ export type OrchestrationReads = {
     value: boolean
   }
   botTurnLastEndedAt: {
-    args: { sessionId: string }
+    args: { sessionId: string; before: number }
     value: number | null
   }
   botTurnPromptCache: {

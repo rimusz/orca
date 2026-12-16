@@ -40,8 +40,7 @@ import {
 } from '../../workers/usage/worker-dispatch-usage'
 import {
   readBotTurnLastEndedAt,
-  readBotTurnPromptCache,
-  readBotTurnPromptCacheByProvider
+  readBotTurnPromptCache
 } from '../bot-turn-usage/bot-turn-usage-store'
 import type { OrchestrationDbConnection } from '../orchestration-db'
 import type {
@@ -151,8 +150,6 @@ function runRead(
       return readBotTurnLastEndedAt(connection, request.args)
     case 'botTurnPromptCache':
       return readBotTurnPromptCache(connection, request.args)
-    case 'botTurnPromptCacheByProvider':
-      return readBotTurnPromptCacheByProvider(connection, request.args)
     case 'linkedWorkerReportsAndReasons':
       return {
         reports: batchDispatchReports(connection, request.args.reportDispatchIds),

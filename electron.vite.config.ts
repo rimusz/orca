@@ -63,6 +63,8 @@ const DARK_BUILD_DEFINES = darkBuildDefines()
 
 // Pin official skill installs to the bundled commit on every channel; main installs, renderer prints the command.
 const ORCA_BUILD_COMMIT_LITERAL = JSON.stringify(resolveBuildSourceCommit())
+// This branch builds with self-update off; ORCA_ALLOW_SELF_UPDATE=1 at build time turns it back on.
+const ORCA_SELF_UPDATE_DISABLED_LITERAL = JSON.stringify(process.env.ORCA_ALLOW_SELF_UPDATE !== '1')
 
 function createStartupDiagnosticsBanner(chunkName: string): string {
   return `
@@ -233,6 +235,7 @@ export const electronViteConfig: UserConfig = {
       ORCA_POSTHOG_WRITE_KEY: ORCA_POSTHOG_WRITE_KEY_LITERAL,
       ORCA_DIAGNOSTICS_TOKEN_URL: ORCA_DIAGNOSTICS_TOKEN_URL_LITERAL,
       ORCA_BUILD_COMMIT: ORCA_BUILD_COMMIT_LITERAL,
+      ORCA_SELF_UPDATE_DISABLED: ORCA_SELF_UPDATE_DISABLED_LITERAL,
       ...DARK_BUILD_DEFINES
     },
     resolve: {

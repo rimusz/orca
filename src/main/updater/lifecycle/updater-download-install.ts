@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { canSelfUpdate } from '../self-update-gate'
 import {
   beginMacUpdateDownload,
   deferMacQuitUntilInstallerReady,
@@ -178,7 +178,7 @@ export abstract class UpdaterDownloadInstall extends UpdaterInstallAdmission {
 
   private canDownloadAutomatically(version: string): boolean {
     return (
-      app.isPackaged &&
+      canSelfUpdate() &&
       this.isAutomaticDownloadAndInstallEnabled() &&
       this.implicitInstallOnQuit &&
       this.automaticDownloadOfferVersion === version &&

@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { canSelfUpdate } from '../self-update-gate'
 import { prestageBunAotRuntimeForUpdate } from '../../bun-runtime/bun-aot-runtime-lifecycle'
 import { errorMessage } from '../../../shared/errors/error-message'
 import type { UpdateStatus } from '../../../shared/updater/update-status-types'
@@ -130,7 +130,7 @@ export class UpdateDownloads {
   private canDownloadAutomatically(version: string): boolean {
     const { settings, feed, available, quitTimeInstall } = this.updater
     return (
-      app.isPackaged &&
+      canSelfUpdate() &&
       settings.isAutomaticDownloadAndInstallEnabled() &&
       quitTimeInstall.isSupported &&
       available.isAutomaticOffer(version) &&

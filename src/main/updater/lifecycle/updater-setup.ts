@@ -1,4 +1,5 @@
 import { app } from 'electron'
+import { canSelfUpdate } from '../self-update-gate'
 import type { BrowserWindow } from 'electron'
 import type { ReleaseBuild, ReleaseChannel } from '../../../shared/updater/release-channel'
 import { updaterCodedMessage } from '../../../shared/updater/updater-failure-copy'
@@ -220,7 +221,7 @@ export class UpdaterSetup {
       })
     }
 
-    if (!app.isPackaged) {
+    if (!canSelfUpdate()) {
       return
     }
 

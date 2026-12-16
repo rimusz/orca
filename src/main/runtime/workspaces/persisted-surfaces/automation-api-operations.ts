@@ -20,6 +20,7 @@ import {
   type AutomationListResult
 } from '../../../../shared/automations/ownership/automation-list-scope'
 import type { AutomationService } from '../../../automations/automation-service'
+import type { AgentUsageClients } from '../../../usage/agent-window/agent-window-usage'
 import type { RuntimeAutomationBatchUpdate } from '../../integrations/automations/runtime-automation-batch-update'
 import type { AutomationBatchUpdateResult } from '../../../persistence/scheduling-automations/automation-definition-update'
 import { OrcaRuntimeWithCrewOperations } from './crew-operations'
@@ -215,6 +216,11 @@ export abstract class OrcaRuntimeWithAutomationApiOperations extends OrcaRuntime
 
   automationOwnerPrecondition(id: string): AutomationOwnerPrecondition | null {
     return this.automation.ownerPrecondition(id)
+  }
+
+  /** Null until the automation service starts; it owns this host's usage stores. */
+  agentUsageClients(): AgentUsageClients | null {
+    return this.automation.service?.agentUsageClients ?? null
   }
 
   setAutomationService(service: AutomationService): void {

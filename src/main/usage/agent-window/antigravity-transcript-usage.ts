@@ -21,7 +21,8 @@ const count = (value: unknown): number =>
 export function sumAntigravityTranscriptUsage(
   transcript: string,
   from: number,
-  to: number
+  to: number,
+  takeFirstSecond = true
 ): AntigravityWindowUsage {
   const sum: AntigravityWindowUsage = {
     steps: 0,
@@ -44,8 +45,9 @@ export function sumAntigravityTranscriptUsage(
       continue
     }
     const at = 'created_at' in step ? Date.parse(String(step.created_at)) : Number.NaN
-    // Second precision: a step stamped in the window's first second still belongs to it.
-    if (!Number.isFinite(at) || at < Math.floor(from / 1000) * 1000 || at > to) {
+    // Second precision: a run's step stamped in its first second still belongs to it.
+    const start = takeFirstSecond ? Math.floor(from / 1000) * 1000 : from
+    if (!Number.isFinite(at) || at < start || at > to) {
       continue
     }
     sum.steps += 1
@@ -67,7 +69,8 @@ export async function readAntigravityWindowUsage(
   chat: StructuredAgentSessionGoneRun['record'],
   conversationId: string,
   from: number,
-  to: number
+  to: number,
+  takeFirstSecond = true
 ): Promise<AntigravityWindowUsage | null> {
   if (!isSafeAntigravityConversationId(conversationId)) {
     return null
@@ -84,5 +87,7 @@ export async function readAntigravityWindowUsage(
   const parts = await Promise.all(found.source.files.map((path) => readFile(path, 'utf8'))).catch(
     () => null
   )
-  return parts ? sumAntigravityTranscriptUsage(parts.join('\n'), from, to) : null
+  return parts
+    ? sumAntigravityTranscriptUsage(parts.join('\n'), from, to, takeFirstSecond)
+    : null
 }

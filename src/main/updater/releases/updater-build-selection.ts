@@ -1,4 +1,5 @@
 import { app } from 'electron'
+import { canSelfUpdate, isSelfUpdateDisabled } from '../self-update-gate'
 import {
   getVersionChannel,
   hasDedicatedReleaseRepo,
@@ -35,6 +36,10 @@ export abstract class UpdaterBuildSelection extends UpdaterMenuChecks {
   )
 
   protected async checkForLocalBuildFromMenu(): Promise<void> {
+    if (isSelfUpdateDisabled()) {
+      this.sendLocalBuildErrorAndRestore('This build was made with self-update turned off.', true)
+      return
+    }
     if (process.platform !== 'darwin') {
       this.sendLocalBuildErrorAndRestore(
         'Local build switching is currently available only on macOS.',
@@ -99,7 +104,7 @@ export abstract class UpdaterBuildSelection extends UpdaterMenuChecks {
 
   /** Pin any published channel/tag, including deliberate downgrades that keep the daemon protocol. */
   protected async checkForPinnedBuild(channel: ReleaseChannel, tag: string): Promise<void> {
-    if (!app.isPackaged) {
+    if (!canSelfUpdate()) {
       this.sendStatus({ state: 'not-available', userInitiated: true })
       return
     }

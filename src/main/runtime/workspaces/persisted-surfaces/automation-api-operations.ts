@@ -21,6 +21,9 @@ import {
 } from '../../../../shared/automations/ownership/automation-list-scope'
 import type { AutomationService } from '../../../automations/automation-service'
 import type { AgentUsageClients } from '../../../usage/agent-window/agent-window-usage'
+import type { OrchestrationDb } from '../../orchestration/db/orchestration-db'
+import { watchSettledWorkerUsage } from '../../orchestration/workers/usage/worker-usage-watch'
+import { federatedWorkerUsageReader } from '../../orchestration/workers/usage/federated-worker-usage'
 import type { RuntimeAutomationBatchUpdate } from '../../integrations/automations/runtime-automation-batch-update'
 import type { AutomationBatchUpdateResult } from '../../../persistence/scheduling-automations/automation-definition-update'
 import { OrcaRuntimeWithCrewOperations } from './crew-operations'
@@ -221,6 +224,10 @@ export abstract class OrcaRuntimeWithAutomationApiOperations extends OrcaRuntime
   /** Null until the automation service starts; it owns this host's usage stores. */
   agentUsageClients(): AgentUsageClients | null {
     return this.automation.service?.agentUsageClients ?? null
+  }
+
+  protected watchWorkerUsage(db: OrchestrationDb): void {
+    watchSettledWorkerUsage(db, () => this.agentUsageClients(), federatedWorkerUsageReader(this))
   }
 
   setAutomationService(service: AutomationService): void {

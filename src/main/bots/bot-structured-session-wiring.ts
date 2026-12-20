@@ -67,8 +67,8 @@ export function botStructuredSessionWiring(
       getSettings?: () => Parameters<typeof botEffectiveLaunchOptions>[0] &
         NewChatPermissionSettings
     } & BotProjectRuntimeEnvStore
-    /** First-run setup's end, each bot's MEMORY.md, and owner Home Chat composer-switch default sync. */
-    bots: Pick<BotController, 'endFirstRun' | 'memory' | 'setHome'>
+    /** First-run setup's end, each bot's MEMORY.md, owner Home Chat composer-switch default sync, and fallback default sync. */
+    bots: Pick<BotController, 'endFirstRun' | 'memory' | 'setHome' | 'update'>
     /** The bot's chats as a turn end reads them. */
     chats: BotChatJournal
     /** Which worker a turn's conversation handed its code work to. */
@@ -109,6 +109,7 @@ export function botStructuredSessionWiring(
     | 'prepareSessionLaunch'
     | 'onProviderSwitched'
     | 'resolveDefaultTargetSelection'
+    | 'usageLimitProviderFallback'
     | 'configuredPermissionMode'
     | 'turnContext'
     | 'readOnlySession'

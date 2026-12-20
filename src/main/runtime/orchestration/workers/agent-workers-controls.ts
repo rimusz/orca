@@ -53,6 +53,7 @@ export function createAgentWorkersControls(
 }
 
 function createReportDeps({
+  host,
   orchestration,
   input,
   mail
@@ -68,7 +69,7 @@ function createReportDeps({
       (mailbox) => mail.orchestrationMailboxDeliveryTarget.resolveTerminal(mailbox)
     ),
     coordinatorApprovals: () => orchestration.coordinatorApprovalsEnabled(),
-    ...hostWorkerTurnStopDeps(() => reportDeps)
+    ...hostWorkerTurnStopDeps(() => reportDeps, host.service)
   }
   return reportDeps
 }

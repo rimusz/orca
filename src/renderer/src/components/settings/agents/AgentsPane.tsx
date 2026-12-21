@@ -63,6 +63,7 @@ import type { SettingsHostScope } from '../host-scope/settings-host-scope'
 import { SettingsGroup } from '../section-layout/SettingsGroup'
 import { useTranslate } from '@/i18n/use-translate'
 import { AgentWorkspaceTrustSetting } from './behavior/AgentWorkspaceTrustSetting'
+import { AgentFallbackAgentsSection } from './behavior/AgentFallbackAgentsSection'
 
 type AgentSettingProps = {
   settings: GlobalSettings
@@ -74,6 +75,8 @@ type AgentsPaneProps = AgentSettingProps & {
   hostScope: SettingsHostScope
   /** Settings > Agents only; the New Workspace composer's Agents dialog leaves out this destructive switch. */
   showDeleteAgentHistory?: boolean
+  /** Settings > Agents only; the shared fallback list is not a launch choice for one workspace. */
+  showFallbackAgents?: boolean
   wslSupportedPlatform?: boolean
   wslAvailable?: boolean
   wslDistros?: string[]
@@ -85,6 +88,7 @@ export function AgentsPane({
   updateSettings,
   hostScope,
   showDeleteAgentHistory = false,
+  showFallbackAgents = false,
   wslSupportedPlatform,
   wslAvailable,
   wslDistros,
@@ -99,6 +103,9 @@ export function AgentsPane({
         hostScope={hostScope}
         renderPermissions={renderAgentPermissions}
       />
+      {showFallbackAgents ? (
+        <AgentFallbackAgentsSection settings={settings} hostScope={hostScope} />
+      ) : null}
       <SettingsGroup>
         <SearchableSetting
           className="@container"

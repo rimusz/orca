@@ -128,12 +128,8 @@ export async function installOnJournal(
     ...(deps.onIdleProviderDeath ? { onIdleProviderDeath: deps.onIdleProviderDeath } : {}),
     ...(deps.onUserClosedProvider ? { onUserClosedProvider: deps.onUserClosedProvider } : {}),
     ...(deps.onProviderSwitched ? { onProviderSwitched: deps.onProviderSwitched } : {}),
-    ...(deps.resolveDefaultTargetSelection
-      ? { resolveDefaultTargetSelection: deps.resolveDefaultTargetSelection }
-      : {}),
-    ...(deps.usageLimitProviderFallback
-      ? { usageLimitProviderFallback: deps.usageLimitProviderFallback }
-      : {}),
+    resolveDefaultTargetSelection: deps.resolveDefaultTargetSelection,
+    usageLimitProviderFallback: deps.usageLimitProviderFallback,
     ...(deps.configuredPermissionMode
       ? { configuredPermissionMode: deps.configuredPermissionMode }
       : {}),

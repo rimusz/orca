@@ -173,6 +173,8 @@ const isLinuxHourly = process.env.ORCA_LINUX_HOURLY === '1'
 const isLinuxAdhoc = process.env.ORCA_LINUX_ADHOC === '1'
 const isLinuxDevChannel = isLinuxHourly || isLinuxAdhoc
 const isMacRelease = process.env.ORCA_MAC_RELEASE === '1' || isMacHourly || isMacAdhoc
+// Local Developer ID builds get release hardening without the release channel's version and team pin.
+const isMacHardened = isMacRelease || process.env.ORCA_MAC_LOCAL_HARDENED === '1'
 const isLinuxArm64Release = process.env.ORCA_LINUX_ARM64_RELEASE === '1'
 const localBuildVersion =
   isMacRelease || isWinDevChannel || isLinuxDevChannel
@@ -1028,7 +1030,7 @@ module.exports = {
     icon: 'resources/build/icon.icns',
     entitlements: 'resources/build/entitlements.mac.plist',
     entitlementsInherit: 'resources/build/entitlements.mac.plist',
-    ...(isMacRelease
+    ...(isMacHardened
       ? { sign: resolve(__dirname, './scripts/desktop-distribution/macos/sign-mac-app.mjs') }
       : {}),
     signIgnore: [
@@ -1046,7 +1048,7 @@ module.exports = {
     ],
     extendInfo: macUsageDescriptions,
     // Local macOS builds need no release credentials; hardening/notarization stay on explicit release paths.
-    hardenedRuntime: isMacRelease,
+    hardenedRuntime: isMacHardened,
     // Dev notarization preserves TCC identifier/team identity across cdhash changes; unticketed hourly updates otherwise lose folder grants with EPERM and no prompt.
     notarize: isMacRelease,
     extraResources: [
@@ -1362,7 +1364,7 @@ async function signMacStandaloneHelper(helperPath, helperName, packager, entitle
   }
   // Why: nested executables must be signed before the outer app bundle is sealed.
   const args = ['--force', '--sign', identity]
-  if (isMacRelease) {
+  if (isMacHardened) {
     args.push('--options', 'runtime', '--timestamp')
   }
   if (entitlements) {
@@ -1375,7 +1377,7 @@ async function signMacStandaloneHelper(helperPath, helperName, packager, entitle
 
 function codesignArgs(identity, targetPath) {
   const args = ['--force', '--deep', '--sign', identity]
-  if (isMacRelease) {
+  if (isMacHardened) {
     args.push(
       '--options',
       'runtime',

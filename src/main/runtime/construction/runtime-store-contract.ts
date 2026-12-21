@@ -251,7 +251,7 @@ export type RuntimeStore = {
     commitMessageAi?: GlobalSettings['commitMessageAi']
   } & NativeChatPromptSuggestionSettingsSlice &
     Partial<ClientReadableSettings> &
-    Pick<GlobalSettings, 'nativeChatCiResultLines'>
+    Pick<GlobalSettings, 'nativeChatCiResultLines' | 'sharedFallbackAgents'>
   updateSettings?: (
     updates: Partial<GlobalSettings>,
     options?: { notifyListeners?: boolean; originWebContentsId?: number }

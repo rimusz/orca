@@ -147,6 +147,7 @@ export async function runUsageLimitContinueSweep(args: {
   cold: UsageLimitColdCuts
   attempts: Map<string, Attempt>
   restarts: Map<string, Restart>
+  budget?: Parameters<typeof sendDueUsageLimitContinues>[0]['budget']
   candidates: Iterable<string>
   scopedIds?: ReadonlySet<string>
   onSwept?: (id: string) => void
@@ -285,6 +286,7 @@ export async function runUsageLimitContinueSweep(args: {
     due,
     deps,
     restarts,
+    budget: args.budget,
     send: (id, _cut, entry) =>
       entry.kind === 'mail'
         ? entry.wake()

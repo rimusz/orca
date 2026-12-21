@@ -151,6 +151,9 @@ export type GlobalSettingsBase = AntigravityChatAuthSettings &
     nativeChatBackgroundCompaction?: boolean
     /** Claude chats this host starts get Claude's Artifact tool, which adds context to every request. Absent means off. */
     nativeChatClaudeArtifactTool?: boolean
+    /** Ordered agents a chat moves to when its agent hits a usage limit; empty or absent is none.
+     *  Bots follow it unless they set their own list; see readSharedFallbackAgents. */
+    sharedFallbackAgents?: string[]
     providerAccountOrder?: ProviderAccountOrder
     pausedAccounts?: PausedAccounts
     /** Why: a Claude rate-limit reset spends a saved reset grant on the live account; applies only when one kind fits. */

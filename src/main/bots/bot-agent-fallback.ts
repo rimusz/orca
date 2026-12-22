@@ -1,4 +1,4 @@
-// Moves a bot's chat to its next fallback agent when its current one hits a usage limit.
+// Moves a bot's chat to its next fallback agent when its current one hits a usage limit or stops answering.
 import type { Bot, BotFallbackHold, BotLastFallback } from '#shared/bot-types'
 import { isBotAgent } from '#shared/bot-types'
 import { BOT_MAX_FALLBACK_HOLDS } from '#shared/bots/core/bot-record-schemas'
@@ -12,6 +12,8 @@ import type {
 } from '../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-types'
 import type { BotController } from './core/bot-controller'
 import type { BotLookAroundStore } from './look-around/bot-look-around-store'
+import type { StructuredAgentSessionRequestFailure } from '../native-chat/agent-session-wire/observations/structured-agent-session-request-failures'
+import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 
 export type BotAgentFallbackDeps = {
   botOfRecord: (record: AgentSessionRecord) => Bot | null
@@ -146,4 +148,20 @@ export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
       return record(session.sessionId, bot, move, previousProvider)
     }
   }
+}
+
+/** A bot chat's turn failed: when its agent could not start, ended mid-turn or lost its provider, the
+ *  chat moves on as a usage limit moves it. Any other failure, or a chat with no list, stays put. */
+export function moveBotChatOffUnresponsiveAgent(
+  failure: Pick<StructuredAgentSessionRequestFailure, 'sessionId' | 'kind'>,
+  host: Pick<StructuredAgentSessionHost, 'usageLimitContinue'> | null
+): void {
+  if (failure.kind !== 'turn' || !host) {
+    return
+  }
+  void host.usageLimitContinue.fallback
+    .moveUnresponsive(failure.sessionId)
+    .catch((error: unknown) => {
+      console.warn('[bots] could not move a chat to its fallback agent', error)
+    })
 }

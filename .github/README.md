@@ -15,7 +15,7 @@ This is an **unofficial fork** of [stablyai/orca](https://github.com/stablyai/or
 ## What the patched builds add
 
 - **Prompt caching**: stable prompt prefixes and prompt cache hit rates for workers, bots and automations. See [#70333](https://github.com/stablyai/orca/pull/70333), [#70327](https://github.com/stablyai/orca/pull/70327), [#70375](https://github.com/stablyai/orca/pull/70375), [#70380](https://github.com/stablyai/orca/pull/70380), [#70401](https://github.com/stablyai/orca/pull/70401) and [#77156](https://github.com/stablyai/orca/pull/77156), tracked in [#50919](https://github.com/stablyai/orca/issues/50919).
-- **Agent fallback**: an ordered list of fallback agents that takes over a bot chat or an unattended worker when its agent hits a usage limit. See [#75866](https://github.com/stablyai/orca/pull/75866) and [#75867](https://github.com/stablyai/orca/pull/75867).
+- **Agent fallback**: an ordered list of fallback agents that takes over a bot chat or an unattended worker when its agent hits a usage limit, or when the agent fails to start, crashes, hangs (workers) or its provider is unavailable. See [#75866](https://github.com/stablyai/orca/pull/75866), [#75867](https://github.com/stablyai/orca/pull/75867) and [#77411](https://github.com/stablyai/orca/pull/77411).
 
 When these land upstream, the patched builds drop them, and the official Orca is the one to use.
 

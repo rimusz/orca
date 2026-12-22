@@ -14,6 +14,7 @@ import {
 } from './provider-account-order-schema'
 import { PausedAccountsSchema } from './paused-accounts'
 import { HOST_SETTINGS_WRITABLE_WHEN_REPORTED } from './host-setting-write-compatibility'
+import { SHARED_FALLBACK_SETTINGS } from './shared-fallback-agents'
 import { DEFAULT_NATIVE_CHAT_IDLE_STOP_MINUTES } from '../native-chat/settings/native-chat-idle-stop'
 import * as promptSuggestionsHost from '../native-chat/prompt-suggestions/prompt-suggestion-predictor-schema'
 import { NESTED_WORKER_MAX_DEPTH_DEFAULT } from '../orchestration/workers/nested-worker-depth'
@@ -156,8 +157,7 @@ const HostOwnedSettingsSchema = z.object({
   nativeChatResumeWorkOnRestart: z.boolean(),
   antigravityChatNaming: z.boolean(),
   nativeChatAutoContinueAfterUsageLimit: z.boolean(),
-  // Unknown agent ids survive so a newer host's agents are not lost; readers normalize the list.
-  sharedFallbackAgents: z.array(z.string()),
+  ...SHARED_FALLBACK_SETTINGS.shape(),
   nativeChatIdleStopMinutes: z.number().min(0),
   nativeChatIdleCompaction: z.boolean(),
   nativeChatBackgroundCompaction: z.boolean(),
@@ -211,7 +211,7 @@ const HOST_OWNED_SETTING_FALLBACKS: HostOwnedSettings = {
   nativeChatResumeWorkOnRestart: false,
   antigravityChatNaming: false,
   nativeChatAutoContinueAfterUsageLimit: true,
-  sharedFallbackAgents: [],
+  ...SHARED_FALLBACK_SETTINGS.defaults(),
   nativeChatIdleStopMinutes: DEFAULT_NATIVE_CHAT_IDLE_STOP_MINUTES,
   nativeChatIdleCompaction: true,
   nativeChatBackgroundCompaction: false,

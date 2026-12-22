@@ -1,0 +1,326 @@
+name: Patched build
+
+# Fork-only: builds a prepared lab/release-* branch (macOS arm64 signed + notarized, Linux unsigned) and optionally publishes one pre-release.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch to build (lab/release-vX.Y.Z)'
+        required: true
+        type: string
+      tag:
+        description: 'Release tag (lab-vX.Y.Z-<7-char sha>)'
+        required: true
+        type: string
+      publish:
+        description: 'Publish a pre-release (otherwise upload workflow artifacts)'
+        type: boolean
+        default: false
+      prs:
+        description: 'Upstream PR numbers in pick order, space separated (default: commit subjects since the base tag)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: patched-build-${{ inputs.ref }}
+  cancel-in-progress: false
+
+env:
+  ORCA_BACKGROUND_LAUNCH: '1'
+
+jobs:
+  prepare:
+    if: github.repository == 'rimusz/orca'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.id.outputs.sha }}
+      sha12: ${{ steps.id.outputs.sha12 }}
+      short: ${{ steps.id.outputs.short }}
+      base: ${{ steps.id.outputs.base }}
+      version: ${{ steps.id.outputs.version }}
+    steps:
+      - name: Validate inputs
+        env:
+          REF: ${{ inputs.ref }}
+          TAG: ${{ inputs.tag }}
+          PRS: ${{ inputs.prs }}
+        run: |
+          [[ "$REF" =~ ^lab/release-v[0-9.]+$ ]] || { echo "::error::ref must match lab/release-vX.Y.Z"; exit 1; }
+          [[ "$TAG" =~ ^lab-v[0-9.]+-[0-9a-f]{7}$ ]] || { echo "::error::tag must match lab-vX.Y.Z-<sha7>"; exit 1; }
+          [[ "$PRS" =~ ^[0-9\ ]*$ ]] || { echo "::error::prs must be PR numbers separated by spaces"; exit 1; }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/heads/${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Resolve build identity
+        id: id
+        env:
+          REF: ${{ inputs.ref }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD); short=${sha:0:7}; sha12=${sha:0:12}
+          base=$(node -p "require('./package.json').version")
+          [[ "${REF#lab/release-v}" == "$base" ]] || { echo "::error::package.json is $base, ref says ${REF#lab/release-v}"; exit 1; }
+          [[ "$TAG" == "lab-v$base-$short" ]] || { echo "::error::tag must be lab-v$base-$short for this commit"; exit 1; }
+          version="$base-local.$(date +%s%3N).$sha12"
+          printf 'sha=%s\nshort=%s\nsha12=%s\nbase=%s\nversion=%s\n' "$sha" "$short" "$sha12" "$base" "$version" >>"$GITHUB_OUTPUT"
+          echo "Building $sha as $version"
+
+  mac-arm64:
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+      ORCA_LOCAL_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+      ORCA_BUILD_COMMIT: ${{ needs.prepare.outputs.sha12 }}
+      ORCA_MAC_LOCAL_HARDENED: '1'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ASSET: Orca-${{ needs.prepare.outputs.base }}-patched-${{ needs.prepare.outputs.short }}-mac-arm64.zip
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2
+        with:
+          install: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: |
+          if [ -f .github/scripts/install-desktop-dependencies.sh ]; then bash .github/scripts/install-desktop-dependencies.sh; else pnpm install --frozen-lockfile; fi
+          pnpm -C mobile install --frozen-lockfile
+
+      - name: Build app sources
+        run: pnpm run build:desktop:assets
+
+      - name: Check self-update is compiled off
+        run: grep -rqF 'isPackaged&&!1' out/main
+
+      - name: Build native helpers
+        run: |
+          for s in build:computer-macos build:keyboard-layout-macos build:notification-status-macos build:process-footprint-macos build:menu-bar-macos build:socket-owner-macos build:worktree-cow-clone; do
+            pnpm run "$s"
+          done
+          ORCA_REUSE_MACOS_NATIVE_HELPERS=1 pnpm run build:native
+          pnpm run ensure:electron-runtime
+
+      - name: Import the Developer ID certificate
+        env:
+          CSC_LINK: ${{ secrets.MAC_CERTS }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERTS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          K="$RUNNER_TEMP/signing.keychain-db"; KP=$(openssl rand -hex 24)
+          security create-keychain -p "$KP" "$K"
+          security set-keychain-settings -lut 21600 "$K"
+          security unlock-keychain -p "$KP" "$K"
+          printf %s "$CSC_LINK" | base64 --decode >"$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$K" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$K" >/dev/null
+          security list-keychains -d user -s "$K" $(security list-keychains -d user | tr -d '"')
+          # electron-builder refuses the "Developer ID Application:" prefix in the identity name.
+          name=$(security find-identity -v -p codesigning "$K" | sed -n 's/.*"Developer ID Application: \([^"]*\)".*/\1/p' | head -1)
+          [[ -n "$name" ]] || { echo "::error::no Developer ID Application identity in MAC_CERTS"; exit 1; }
+          { echo "CSC_KEYCHAIN=$K"; echo "CSC_NAME=$name"; } >>"$GITHUB_ENV"
+
+      - name: Package and sign
+        run: node config/scripts/desktop-distribution/macos/build-mac-local.mjs dir --arm64 --publish never -c.mac.identity="$CSC_NAME" -c.mac.notarize=false
+
+      - name: Notarize and staple
+        env:
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
+          (umask 077; printf %s "$APPLE_API_KEY_BASE64" | base64 --decode >"$APPLE_API_KEY")
+          auth=(--key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
+          ditto -c -k --keepParent dist/mac-arm64/Orca.app "$RUNNER_TEMP/notary.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notary.zip" "${auth[@]}" --wait --timeout 90m --output-format json >"$RUNNER_TEMP/notary.json"
+          id=$(node -p "require('$RUNNER_TEMP/notary.json').id"); status=$(node -p "require('$RUNNER_TEMP/notary.json').status")
+          echo "Notarization $id: $status"
+          if [[ "$status" != Accepted ]]; then xcrun notarytool log "$id" "${auth[@]}" || true; rm -f "$APPLE_API_KEY"; exit 1; fi
+          rm -f "$APPLE_API_KEY" "$RUNNER_TEMP/notary.zip"
+          xcrun stapler staple dist/mac-arm64/Orca.app
+
+      - name: Verify, zip and recheck quarantined copy
+        run: |
+          set -euo pipefail
+          app=dist/mac-arm64/Orca.app
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          notarized() { local o; o=$(spctl -a -vv -t exec "$1" 2>&1) || true; echo "$o"; grep -q 'source=Notarized Developer ID' <<<"$o"; }
+          notarized "$app"
+          [[ ! -e "$app/Contents/Resources/app-update.yml" ]] || { echo "::error::app-update.yml shipped"; exit 1; }
+          v=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
+          [[ "$v" == "$ORCA_LOCAL_BUILD_VERSION" ]] || { echo "::error::bundle version $v != $ORCA_LOCAL_BUILD_VERSION"; exit 1; }
+          du -sh "$app"
+          mkdir -p upload; ditto -c -k --keepParent --sequesterRsrc "$app" "upload/$ASSET"
+          t="$RUNNER_TEMP/quarantine"; mkdir -p "$t"
+          ditto -x -k "upload/$ASSET" "$t"
+          xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$t/Orca.app"
+          xattr -p com.apple.quarantine "$t/Orca.app"
+          notarized "$t/Orca.app"
+          (cd upload && shasum -a 256 "$ASSET" | tee "$ASSET.sha256")
+          df -h . | tail -1
+
+      - name: Remove signing keychain
+        if: always()
+        run: if [ -n "${CSC_KEYCHAIN:-}" ]; then security delete-keychain "$CSC_KEYCHAIN" || true; fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-arm64
+          path: upload/
+          retention-days: 14
+          compression-level: 0
+
+  linux:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Upstream pins 24.04: ubuntu-latest's x86-64-v3 GCC ships AVX in node-pty.
+          - { os: ubuntu-24.04, arch: x64, arm64_release: '' }
+          - { os: ubuntu-24.04-arm, arch: arm64, arm64_release: '1' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+      ORCA_LOCAL_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+      ORCA_BUILD_COMMIT: ${{ needs.prepare.outputs.sha12 }}
+      ORCA_LINUX_ARM64_RELEASE: ${{ matrix.arm64_release }}
+      PREFIX: Orca-${{ needs.prepare.outputs.base }}-patched-${{ needs.prepare.outputs.short }}-linux-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y python3-gi gir1.2-atspi-2.0 at-spi2-core xclip xdotool rpm
+      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2
+        with:
+          install: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      # pnpm's bundled node-gyp is not executable on Linux.
+      - name: Use external node-gyp
+        run: |
+          npm install -g node-gyp@11.5.0
+          echo "npm_config_node_gyp=$(npm root -g)/node-gyp/bin/node-gyp.js" >>"$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          if [ -f .github/scripts/install-desktop-dependencies.sh ]; then bash .github/scripts/install-desktop-dependencies.sh; else pnpm install --frozen-lockfile; fi
+          pnpm -C mobile install --frozen-lockfile
+
+      - name: Build Linux native helpers
+        run: bash .github/actions/prepare-wayland-clipboard/build-or-validate.sh
+
+      - name: Build app
+        run: pnpm build:release
+
+      - name: Check self-update is compiled off
+        run: grep -rqF 'isPackaged&&!1' out/main
+
+      - name: Package
+        env:
+          ORCA_REUSE_PREPARED_NATIVE_RUNTIME: '1'
+          XZ_DEFAULTS: --threads=4 --block-size=64MiB
+        run: pnpm run ensure:electron-runtime && pnpm exec electron-builder --config config/electron-builder.config.cjs --linux AppImage deb rpm --${{ matrix.arch }} --publish never
+
+      - name: Rename and hash
+        run: |
+          set -euo pipefail
+          mkdir -p upload
+          for ext in AppImage deb rpm; do
+            f=$(ls dist/*."$ext"); [[ $(wc -l <<<"$f") == 1 ]] || { echo "::error::expected one .$ext: $f"; exit 1; }
+            mv "$f" "upload/$PREFIX.$ext"
+          done
+          (cd upload && for f in *; do shasum -a 256 "$f" | tee "$f.sha256"; done)
+          df -h . | tail -1; free -h
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: upload/
+          retention-days: 14
+          compression-level: 0
+
+  publish:
+    needs: [prepare, mac-arm64, linux]
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Create the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REF: ${{ inputs.ref }}
+          PRS: ${{ inputs.prs }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          SHA12: ${{ needs.prepare.outputs.sha12 }}
+          SHORT: ${{ needs.prepare.outputs.short }}
+          BASE: ${{ needs.prepare.outputs.base }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -f assets/*.sha256
+          {
+            echo '> [!WARNING]'
+            echo '> **Unofficial patched build. It is not made or supported by the Orca team.**'
+            echo '> - It installs **over the official Orca**: same app name and bundle id (`com.stablyai.orca`), and it uses the same settings and data.'
+            echo '> - **Auto-update is off.** It never updates itself. To go back, reinstall the official Orca from https://github.com/stablyai/orca/releases.'
+            echo '> - **macOS builds are Apple Silicon only.** No Intel Mac or Windows builds.'
+            echo
+            echo "Orca **v$BASE** ([upstream release](https://github.com/stablyai/orca/releases/tag/v$BASE)) plus these open upstream pull requests, not yet merged:"
+            echo
+            if [[ -n "${PRS// /}" ]]; then
+              for n in $PRS; do echo "- https://github.com/stablyai/orca/pull/$n: $(gh pr view "$n" -R stablyai/orca --json title -q .title)"; done
+            else
+              git fetch -q --no-tags https://github.com/stablyai/orca "refs/tags/v$BASE:refs/tags/v$BASE"
+              git log --reverse --no-merges --format='- %s' "v$BASE..$SHA"
+            fi
+            echo
+            echo "Source: branch [\`$REF\`](https://github.com/$GITHUB_REPOSITORY/tree/$REF), commit \`$SHA12\`. Version string: \`$VERSION\`."
+            echo
+            echo 'macOS: signed with a Developer ID and notarized by Apple (stapled). Linux: unsigned AppImage, deb and rpm.'
+            echo
+            echo '**SHA-256**'
+            (cd assets && for f in *; do printf -- '- `%s`: `%s`\n' "$f" "$(sha256sum "$f" | cut -d' ' -f1)"; done)
+            echo
+            echo 'Orca is MIT licensed. Copyright (c) 2026 Lovecast Inc.'
+          } >notes.md
+          gh release create "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --target "$SHA" --prerelease --latest=false \
+            --title "Orca $BASE patched build ($SHORT), unofficial, macOS Apple Silicon and Linux" --notes-file notes.md

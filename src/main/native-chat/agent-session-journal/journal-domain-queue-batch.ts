@@ -283,7 +283,11 @@ export function admitJournalQueueBatch(
       : agentSessionSendBodyFingerprint(target.sessionId, body),
     ...(firstRun.options ? { options: firstRun.options } : {}),
     // A bare target naming the agent the chat runs only pins it, as on an immediate send.
-    ...clientTargetFields(firstRun.targetSelection, work.record.provider)
+    ...clientTargetFields(
+      firstRun.targetSelection,
+      work.record.provider,
+      firstRun.cards.map((card) => card.targetSelection)
+    )
   }
   return { input, rows: firstRun.rows }
 }

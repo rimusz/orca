@@ -206,6 +206,24 @@ describe('useServerSettingValue host reads', () => {
     expect(shown.result.current.setting).toEqual({ state: 'ready', value: false })
   })
 
+  // A writer that re-reads a setting the same write changed keeps its edit shown until then.
+  it('settles a re-read only once the host has answered it', async () => {
+    const shown = renderSetting('host-a')
+    await flush()
+    let answer: (reply: unknown) => void = () => {}
+    hostCall.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+    let reread = false
+    act(() => {
+      void Promise.resolve(shown.result.current.retry()).then(() => (reread = true))
+    })
+    await flush()
+    expect(reread).toBe(false)
+    answer({ ok: true, result: { settings: { agentSkillSharingEnabled: false } } })
+    await flush()
+    expect(reread).toBe(true)
+    expect(shown.result.current.setting).toEqual({ state: 'ready', value: false })
+  })
+
   it('still reports the value of a setting the host would refuse to change', async () => {
     hostCall.mockImplementation(async () => ({
       ok: true,

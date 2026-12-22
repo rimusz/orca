@@ -45,10 +45,11 @@ export function SharedFallbackAgentsSetting({
     settingKey: 'sharedFallbackEntries'
   })
   const { setting, readOnly } = entries
-  // The same write changed the agent names, which a server's reply only gives the entries' reader.
+  // The same write changed the agent names, which a server's reply only gives the entries' reader;
+  // the edit stays shown until both are read, so stale names never bring back a removed agent.
   const update = async (next: FallbackAgentEntry[]): Promise<void> => {
     await entries.update(next)
-    names.reread()
+    await names.reread()
   }
   const ready = setting.state === 'ready' && !readOnly && hostScope.available
   const [list, editList] = usePendingSettingValue(

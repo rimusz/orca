@@ -47,7 +47,8 @@ export function useServerSettingValue<T>(args: {
   setting: HostSetting<T>
   /** `shown` displays at once, so a second edit builds on it (list rows derive the next value). */
   update: (updates: Record<string, unknown>, shown?: T, onFailure?: () => void) => Promise<void>
-  retry: () => void
+  /** Settles once the host answered the read it starts, or that read was dropped. */
+  retry: () => Promise<void>
 } {
   const { environmentId, connectionEpoch, read, updateFailedMessage } = args
   const pairingRevision = useSyncExternalStore(
@@ -81,6 +82,7 @@ export function useServerSettingValue<T>(args: {
   const owedReread = useRef<{ ownerKey: string; written: number } | null>(null)
   // Only the explicit retry forces afterPending so later host switches still share one settings.get.
   const owedRetry = useRef<string | null>(null)
+  const retryWaiters = useRef<(() => void)[]>([])
   const settle = useCallback(
     (owner: string, settings: HostSettingsReply): void => {
       const value = read(settings)
@@ -100,15 +102,16 @@ export function useServerSettingValue<T>(args: {
           : { state: 'error' }
     }))
   }, [])
-  const retry = useCallback(() => {
+  const retry = useCallback((): Promise<void> => {
     if (!ownerKey) {
-      return
+      return Promise.resolve()
     }
     setRemote((prev) =>
       prev?.ownerKey === ownerKey && prev.confirmed.state === 'error' ? null : prev
     )
     owedRetry.current = ownerKey
     setAttempt((count) => count + 1)
+    return new Promise((resolve) => retryWaiters.current.push(resolve))
   }, [ownerKey])
 
   useEffect(() => {
@@ -118,14 +121,20 @@ export function useServerSettingValue<T>(args: {
     const retryPending = owedRetry.current
     owedRetry.current = null
     const retrying = retryPending !== null && retryPending === ownerKey
+    const waiters = retryWaiters.current.splice(0)
+    const answered = (): void => {
+      waiters.splice(0).forEach((resolve) => resolve())
+    }
     // A later edit took over the failed write: its own reply settles the value.
     if (rereading && owed.written !== generation.current) {
+      answered()
       return
     }
     // The re-read stands in for its failed write, so a later edit still outranks it.
     // Bumped for this computer too: a failed write for the host just left must not re-read it.
     const loaded = rereading ? owed.written : ++generation.current
     if (!environmentId || !ownerKey) {
+      answered()
       return
     }
     let current = true
@@ -136,17 +145,20 @@ export function useServerSettingValue<T>(args: {
         if (current && loaded === generation.current) {
           settle(ownerKey, result.settings)
         }
+        answered()
       },
       (error: unknown) => {
         if (current && loaded === generation.current) {
           console.error('Failed to load host settings:', error)
           failRead(ownerKey)
         }
+        answered()
       }
     )
     return () => {
       current = false
       read.release()
+      answered()
     }
   }, [
     environmentId,
@@ -236,7 +248,7 @@ export function useHostSetting<K extends HostOwnedSettingKey>(args: {
   readOnly: boolean
   update: (value: HostOwnedSettings[K]) => Promise<void>
   /** Reads the host's value again, as after another setting's write changed it too. */
-  reread: () => void
+  reread: () => Promise<void>
 } {
   const { owner, settingKey, localSettings, updateLocalSettings, updateFailedMessage } = args
   const environmentId = owner.kind === 'environment' ? owner.environmentId : null
@@ -260,7 +272,7 @@ export function useHostSetting<K extends HostOwnedSettingKey>(args: {
     return {
       setting: { state: 'ready', value: resolveHostOwnedSetting(localSettings, settingKey) },
       readOnly: false,
-      reread: () => {},
+      reread: async () => {},
       update: async (value) => {
         try {
           await updateLocalSettings({ [settingKey]: value })
@@ -274,7 +286,7 @@ export function useHostSetting<K extends HostOwnedSettingKey>(args: {
     return {
       setting: { state: 'error' },
       readOnly: false,
-      reread: () => {},
+      reread: async () => {},
       update: async () => {}
     }
   }

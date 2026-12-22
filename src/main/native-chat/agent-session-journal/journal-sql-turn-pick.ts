@@ -87,14 +87,19 @@ export function submissionPickFields(
   }
 }
 
-/** A client submission's target, marked as no pick when it only pins the agent the chat runs. */
+/** A client submission's target, marked as no pick only when every combined card's target just
+ *  pins the agent the chat runs; a batch keeps one card's target, so another card's pick still counts. */
 export function clientTargetFields(
   targetSelection: JournalSubmissionInput['targetSelection'],
-  provider: string | undefined
+  provider: string | undefined,
+  cardTargets: readonly JournalSubmissionInput['targetSelection'][] = [targetSelection]
 ): Pick<JournalSubmissionInput, 'targetSelection' | 'defaultTarget'> {
   if (!targetSelection) {
     return {}
   }
-  const pins = isDefaultClientTarget({ origin: 'client', targetSelection }, provider)
+  const pins = [targetSelection, ...cardTargets].every(
+    (target) =>
+      !target || isDefaultClientTarget({ origin: 'client', targetSelection: target }, provider)
+  )
   return { targetSelection, ...(pins ? { defaultTarget: true } : {}) }
 }

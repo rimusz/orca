@@ -75,7 +75,7 @@ jobs:
           base=$(node -p "require('./package.json').version")
           [[ "${REF#lab/release-v}" == "$base" ]] || { echo "::error::package.json is $base, ref says ${REF#lab/release-v}"; exit 1; }
           [[ "$TAG" == "lab-v$base-$short" ]] || { echo "::error::tag must be lab-v$base-$short for this commit"; exit 1; }
-          version="$base-local.$(date +%s%3N).$sha12"
+          version="$base-patched.$(date +%s%3N).$sha12"
           printf 'sha=%s\nshort=%s\nsha12=%s\nbase=%s\nversion=%s\n' "$sha" "$short" "$sha12" "$base" "$version" >>"$GITHUB_OUTPUT"
           echo "Building $sha as $version"
 

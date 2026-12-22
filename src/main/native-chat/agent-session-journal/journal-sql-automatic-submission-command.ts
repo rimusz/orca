@@ -9,6 +9,7 @@ import { applyJournalDomainSubmission } from './journal-domain-submission-admiss
 import { applyJournalDomainQueueCommand } from './journal-domain-queue-command'
 import { journalDomainEditLeaseDeadline } from './journal-domain-edit-leases'
 import { JournalSqlScope } from './journal-sql-scope'
+import { queuedCardPickedByPerson } from './journal-sql-turn-pick'
 import { journalSqlFailure } from './journal-sql-failure'
 import { finishJournalSqlCommand, journalSqlInputCoordinates } from './journal-sql-command-result'
 import type { JournalWriterCommand } from './journal-writer-command'
@@ -129,7 +130,12 @@ export function applyJournalSqlAutomaticSubmissionCommand(
           payloadFingerprint: card.fingerprint,
           ...(effectiveCardOptions !== undefined ? { options: effectiveCardOptions } : {}),
           ...(selection.cardPicksApply && card.targetSelection
-            ? { targetSelection: card.targetSelection }
+            ? {
+                targetSelection: card.targetSelection,
+                ...(queuedCardPickedByPerson(card, selection.provider ?? selection.picks?.owner)
+                  ? { personPick: true as const }
+                  : {})
+              }
             : {})
         }
       },

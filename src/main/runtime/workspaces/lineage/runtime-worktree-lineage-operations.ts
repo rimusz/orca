@@ -1,4 +1,7 @@
-import { readSharedFallbackAgents } from '../../../../shared/settings/shared-fallback-agents'
+import {
+  readSharedFallbackEntries,
+  type FallbackAgentEntry
+} from '../../../../shared/settings/fallback-agent-entries'
 import { OrcaRuntimeWithResolveBrowserNetworkExecutionHostForWorktree } from '../../terminal/launch/terminal-workspace-scope'
 import { getRepoExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type {
@@ -41,9 +44,9 @@ export abstract class RuntimeWorktreeLineageOperations extends OrcaRuntimeWithRe
     return this.worktreeLineage.listWorktreeLineage()
   }
 
-  /** The host's shared fallback-agent list, which workers started without `--fallback-agent` use. */
-  getSharedFallbackAgents(): string[] {
-    return readSharedFallbackAgents(this.store?.getSettings?.())
+  /** The host's shared fallback list, which workers started without `--fallback-agent` use. */
+  getSharedFallbackAgents(): FallbackAgentEntry[] {
+    return readSharedFallbackEntries(this.store?.getSettings?.())
   }
 
   listWorkspaceLineage(): Promise<Record<WorkspaceKey, WorkspaceLineage>> {

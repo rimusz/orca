@@ -15,7 +15,7 @@ import { BotTakeOverSchema } from '../bots/bot-take-over'
 import { botLookAround, patchLookAround } from '../bots/bot-look-around'
 import { withBotOfferAnswer } from '../bots/bot-offer-answers'
 import { type BotCancelledWait, withBotCancelledWait } from '../bots/bot-cancelled-waits'
-import { botFallbackFields } from '../bots/bot-fallback-agents'
+import { botFallbackFields, botOwnFallbackEntries } from '../bots/bot-fallback-agents'
 import { withUnrecordedBotHomeAgents } from '../bots/bot-home-of'
 import { OptionalBoolean, OptionalString, requiredString } from './rpc-param-primitives'
 import type { BotCreate, BotDelete, BotUpdate } from './bots-lifecycle-params'
@@ -244,13 +244,16 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
   } = updates
   const next: Bot = { ...bot, ...rest }
   // An update with a list but no mode comes from a client before modes: a list is own, empty is off.
-  const listMode = updates.fallbackAgents?.length ? 'own' : 'off'
+  // A list of agent names alone (an older client) replaces the saved entries too.
+  const sent = updates.fallbackEntries ?? updates.fallbackAgents
+  const listMode = sent?.length ? 'own' : 'off'
   const fallback = botFallbackFields(
-    updates.fallbackMode ?? (updates.fallbackAgents ? listMode : next.fallbackMode),
-    next.fallbackAgents
+    updates.fallbackMode ?? (sent ? listMode : next.fallbackMode),
+    sent ?? botOwnFallbackEntries(bot)
   )
   delete next.fallbackMode
   delete next.fallbackAgents
+  delete next.fallbackEntries
   Object.assign(next, fallback)
   if (projectId === null) {
     delete next.projectId

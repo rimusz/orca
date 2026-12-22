@@ -21,6 +21,11 @@ on:
         required: false
         default: ''
         type: string
+      mac_runner:
+        description: 'macOS runner (switch when macos-15 arm64 capacity is short)'
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-15
 
 permissions:
   contents: read
@@ -76,7 +81,7 @@ jobs:
 
   mac-arm64:
     needs: prepare
-    runs-on: macos-15
+    runs-on: ${{ inputs.mac_runner }}
     timeout-minutes: 180
     env:
       NODE_OPTIONS: --max-old-space-size=4096
@@ -206,7 +211,7 @@ jobs:
       ORCA_LOCAL_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
       ORCA_BUILD_COMMIT: ${{ needs.prepare.outputs.sha12 }}
       ORCA_LINUX_ARM64_RELEASE: ${{ matrix.arm64_release }}
-      PREFIX: Orca-${{ needs.prepare.outputs.base }}-patched-${{ needs.prepare.outputs.short }}-linux-${{ matrix.arch }}
+      ASSET_STEM: Orca-${{ needs.prepare.outputs.base }}-patched-${{ needs.prepare.outputs.short }}-linux-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -253,7 +258,7 @@ jobs:
           mkdir -p upload
           for ext in AppImage deb rpm; do
             f=$(ls dist/*."$ext"); [[ $(wc -l <<<"$f") == 1 ]] || { echo "::error::expected one .$ext: $f"; exit 1; }
-            mv "$f" "upload/$PREFIX.$ext"
+            mv "$f" "upload/$ASSET_STEM.$ext"
           done
           (cd upload && for f in *; do shasum -a 256 "$f" | tee "$f.sha256"; done)
           df -h . | tail -1; free -h

@@ -35,7 +35,7 @@ import {
   type StructuredAgentSessionMutationContext
 } from '../operations/structured-agent-session-mutation-context'
 import type { StructuredAgentSessionCaller } from '../host/structured-agent-session-host-types'
-import { clientTargetFields } from '../../agent-session-journal/journal-sql-turn-pick'
+import { queuedSendSubmission } from './structured-agent-session-queued-submission'
 import {
   openForWrite,
   structuredAgentSessionSendBlock
@@ -166,16 +166,7 @@ export async function sendQueuedStructuredAgentMessage(
       try {
         const owed = admitQueuedMessage(context.deps, ctx.sessionId, messageId, row.body)
         await ctx.journal.appendSubmission(
-          {
-            clientMessageId: submissionId,
-            origin: 'client',
-            payloadFingerprint: row.fingerprint,
-            body: row.body,
-            ...(prepared.options ? { options: prepared.options } : {}),
-            ...clientTargetFields(prepared.targetSelection, record?.provider, prepared.pick),
-            fence: ctx.fence,
-            handoverRecorded: true
-          },
+          queuedSendSubmission(submissionId, row, prepared, record?.provider, ctx.fence),
           { messageId, expect: row.state, ...(owed && { owed }) },
           ctx.operationReceipt
         )

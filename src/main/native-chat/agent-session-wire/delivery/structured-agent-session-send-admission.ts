@@ -35,6 +35,7 @@ import {
   resolveAdmittedTargetSelection
 } from '../operations/structured-agent-session-target-selection'
 import { isAgentSessionProviderSwitchReleased } from '../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch-release'
+import { sendContinuationFields } from './structured-agent-session-send-continuation'
 import {
   compactionAdmissionBlocked,
   type ConversationCommandAdmissionContext
@@ -228,16 +229,7 @@ export async function admitStructuredAgentSessionSend(
         ...(params.steerIntoTurnItemId ? { steerIntoTurnItemId: params.steerIntoTurnItemId } : {}),
         ...(switchOwesWork ? { owesWork: true as const } : {}),
         ...(queueOnly ? { queueOnly: true } : {}),
-        ...(params.usageLimitContinuationOfTurnItemId !== undefined
-          ? { continuationOfTurnItemId: params.usageLimitContinuationOfTurnItemId }
-          : params.failedTurnContinuationOfTurnItemId !== undefined
-            ? {
-                continuationOfTurnItemId: params.failedTurnContinuationOfTurnItemId,
-                continuationMode: params.failedTurnStopped
-                  ? ('stopped-turn' as const)
-                  : ('failed-turn' as const)
-              }
-            : {}),
+        ...sendContinuationFields(params),
         ...(params.expectedContinuationLaunch
           ? { expectedContinuationLaunch: params.expectedContinuationLaunch }
           : {}),

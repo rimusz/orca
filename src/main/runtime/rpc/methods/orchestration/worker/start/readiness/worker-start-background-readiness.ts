@@ -20,6 +20,7 @@ import type { WorkerSetupReceipt } from '../placement/worker-placement-topology'
 import type { SetupEndWatch } from './worker-setup-end-watch'
 import { watchStructuredSetup, type StructuredSetupWait } from './structured-setup-background-wait'
 import { registerWorkerStartWait } from './worker-start-waits'
+import { nextOutput } from './worker-start-next-output'
 import { TUI_IDLE_QUIESCENCE_MS } from '../../../../../../terminal/wait/terminal-idle-policy'
 import { WORKER_AWAITING_AGENT_STAGE } from '../../../../../../orchestration/db/worker-dispatch/worker-awaiting-agent-stage'
 
@@ -319,27 +320,4 @@ async function stillBlocked({ runtime, terminalHandle }: AwaitingWorkerStart): P
     .waitForTerminal(terminalHandle, { condition: 'tui-idle', launchReadiness: true, timeoutMs: 1 })
     .catch(() => null)
   return probe?.satisfied === false && probe.blockedReason !== undefined
-}
-
-/** Resolves on the pane's next output, its exit or an abort, whichever is first. */
-function nextOutput(
-  runtime: Pick<OrcaRuntimeService, 'subscribeToTerminalData' | 'waitForTerminal'>,
-  handle: string,
-  ptyId: string | null,
-  signal: AbortSignal
-): Promise<void> {
-  const stop = new AbortController()
-  return new Promise<void>((resolve) => {
-    if (signal.aborted) {
-      resolve()
-      return
-    }
-    const unsubscribe = ptyId ? runtime.subscribeToTerminalData(ptyId, () => resolve()) : () => {}
-    signal.addEventListener('abort', () => resolve(), { once: true, signal: stop.signal })
-    runtime.waitForTerminal(handle, { condition: 'exit', signal: stop.signal }).then(
-      () => resolve(),
-      () => resolve()
-    )
-    stop.signal.addEventListener('abort', () => unsubscribe())
-  }).finally(() => stop.abort())
 }

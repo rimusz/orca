@@ -149,7 +149,7 @@ export async function runUsageLimitContinueSweep(args: {
   attempts: Map<string, Attempt>
   restarts: Map<string, Restart>
   selected?: SelectedAccountChats
-  budget?: Parameters<typeof sendDueUsageLimitContinues>[0]['budget']
+  budget?: Parameters<typeof send.sendDueUsageLimitContinues>[0]['budget']
   candidates: Iterable<string>
   scopedIds?: ReadonlySet<string>
   onSwept?: (id: string) => void

@@ -3,6 +3,8 @@ import type { Bot, BotFallbackHold, BotLastFallback } from '#shared/bot-types'
 import { isBotAgent } from '#shared/bot-types'
 import { BOT_MAX_FALLBACK_HOLDS } from '#shared/bots/core/bot-record-schemas'
 import { remainingBotFallbackEntries } from '#shared/bots/bot-fallback-agents'
+import { botAutomationSetup, botOnSetup } from '#shared/bots/settings/bot-agent-setup'
+import type { AutomationBotTarget } from '#shared/automation-bot-target'
 import type { SharedFallbackAgentsSettings } from '#shared/bots/fallback/shared-fallback-agents'
 import type { AgentSessionRecord } from '#shared/agent-session/lifecycle/agent-session-record'
 import type {
@@ -20,6 +22,8 @@ export type BotAgentFallbackDeps = {
   bots: Pick<BotController, 'update'>
   /** Look around and Tidy-up chats never move: they run on the agent they were started on. */
   lookAround?: Pick<BotLookAroundStore, 'botOfLook' | 'botOfTidyUp'>
+  /** The bot target of the automation whose run started the chat, if one did. */
+  automationTargetOf?: (sessionId: string) => AutomationBotTarget | undefined
   /** The host's settings, for the shared list a bot in `shared` mode follows. */
   getSettings?: () => SharedFallbackAgentsSettings
   now?: () => number
@@ -74,9 +78,20 @@ export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
     }))
     return true
   }
+  /** The bot a chat's fallback order starts from: a run on an agent its automation pins starts from
+   *  that agent, and moves only when the automation opts in, since a person picked that agent. */
+  const followed = (bot: Bot, sessionId: string): Bot | null => {
+    const target = deps.automationTargetOf?.(sessionId)
+    const setup = target?.botId === bot.id ? botAutomationSetup(target, bot) : null
+    if (!setup?.own) {
+      return bot
+    }
+    return target?.useBotFallback === true ? botOnSetup(bot, setup) : null
+  }
   const fallback: UsageLimitProviderFallback = {
     candidates: (session) => {
-      const bot = deps.botOfRecord(session)
+      const owner = deps.botOfRecord(session)
+      const bot = owner && followed(owner, session.sessionId)
       return !bot ||
         bot.paused ||
         deps.lookAround?.botOfLook(session.sessionId) ||

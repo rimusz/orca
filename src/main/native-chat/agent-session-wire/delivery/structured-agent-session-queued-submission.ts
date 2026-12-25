@@ -7,7 +7,7 @@ type QueuedTarget = QueuedMessageRow['targetSelection']
 /** The journal submission a manual Send of a queued card writes. */
 export function queuedSendSubmission(
   clientMessageId: string,
-  row: Pick<QueuedMessageRow, 'fingerprint' | 'body' | 'defaultTarget'>,
+  row: Pick<QueuedMessageRow, 'fingerprint' | 'body' | 'defaultTarget' | 'targetSelection'>,
   prepared: {
     options?: Record<string, string>
     targetSelection?: QueuedTarget
@@ -26,7 +26,8 @@ export function queuedSendSubmission(
       prepared.targetSelection,
       provider,
       prepared.pick,
-      row.defaultTarget === true
+      // A staged retarget replaced the queued pick, so the queue-time pin no longer applies.
+      row.defaultTarget === true && prepared.pick === row.targetSelection
     ),
     fence,
     handoverRecorded: true

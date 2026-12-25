@@ -13,7 +13,7 @@ import {
   getHostSettingUpdateFailedMessage,
   useHostSetting
 } from '@/components/settings/host-scope/use-host-setting'
-import { useBotHostLabel } from '@/components/bots/hosts/use-bot-host-label'
+import { useBotHostLabel } from '@/components/bots/use-bot-host-label'
 import { botTarget } from '@/lib/bot-hosts'
 import { appStoreActions } from '@/store/actions'
 import { useAppStoreKey } from '@/store/use-app-store-keys'

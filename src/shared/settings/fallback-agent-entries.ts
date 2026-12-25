@@ -1,5 +1,5 @@
 // A fallback list entry: an agent, optionally on a model and effort of its own.
-import { BotLaunchSchema, optionsModelOffers } from '../bots/chats/bot-launch'
+import { BotLaunchSchema, optionsModelOffers } from '../bots/bot-launch'
 import {
   findCatalogModel,
   getAgentSessionOptionLaunchCatalog

@@ -24,10 +24,8 @@ import {
 import { appendJournalSqlEvent } from './journal-sql-event-tail'
 import type { JournalSqlQueueWrite } from './journal-sql-queued-messages'
 import { queuedMessageMovePlan } from './queued-messages/queued-message-move'
-import {
-  isUnsettledQueuedMessage,
-  type QueuedMessageRow
-} from './queued-messages/queued-message-table'
+import { isUnsettledQueuedMessage } from './queued-messages/queued-message-table'
+import type { QueuedMessageRow } from './queued-messages/queued-message-table'
 import { queuedMessageUpdateDecision } from './queued-messages/queued-message-update'
 import { invalidateJournalDomainQueue } from './journal-domain-queue-revision'
 import { extendDraftMailHold } from './journal-domain-queue-pauses'

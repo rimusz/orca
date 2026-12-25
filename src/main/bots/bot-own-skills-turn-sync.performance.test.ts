@@ -312,6 +312,7 @@ describe('bot own-skills turn sync performance contracts (STA-29799)', () => {
         endFirstRun: async () => {},
         memory: createBotMemoryRecord(localBotHomeFilesystem),
         setHome: async () => bot,
+        update: async () => bot,
         homeCleared: async () => {}
       },
       chats: NO_BOT_CHAT_JOURNAL,

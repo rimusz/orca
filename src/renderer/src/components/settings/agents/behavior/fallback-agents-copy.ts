@@ -34,11 +34,11 @@ export function getFallbackAgentsSearchEntry(): SettingsSearchEntry {
     title: getFallbackAgentsTitle(),
     description: getFallbackAgentsDescription(),
     keywords: searchKeywords([
-      ['settings.fallbackAgents.searchLimit', 'usage limit'],
-      ['settings.fallbackAgents.searchBackup', 'backup agent'],
-      ['settings.fallbackAgents.searchQuota', 'quota'],
-      ['settings.fallbackAgents.searchWorkers', 'workers'],
-      ['settings.fallbackAgents.searchBots', 'bots']
+      { key: 'settings.fallbackAgents.searchLimit', fallback: 'usage limit' },
+      { key: 'settings.fallbackAgents.searchBackup', fallback: 'backup agent' },
+      { key: 'settings.fallbackAgents.searchQuota', fallback: 'quota' },
+      { key: 'settings.fallbackAgents.searchWorkers', fallback: 'workers' },
+      { key: 'settings.fallbackAgents.searchBots', fallback: 'bots' }
     ])
   }
 }

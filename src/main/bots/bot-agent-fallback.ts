@@ -5,7 +5,7 @@ import {
   effectiveBotFallbackEntries,
   remainingBotFallbackEntries
 } from '../../shared/bots/bot-fallback-agents'
-import { botAutomationSetup, botOnSetup } from '../../shared/bots/settings/bot-agent-setup'
+import { botAutomationSetup, botOnSetup } from '../../shared/bots/bot-agent-setup'
 import { fallbackOrderIndex } from '../../shared/settings/fallback-agent-entries'
 import type { AutomationBotTarget } from '../../shared/automation-bot-target'
 import type { SharedFallbackAgentsSettings } from '../../shared/settings/shared-fallback-agents'

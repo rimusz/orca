@@ -89,3 +89,15 @@ export function buildTerminalWait(
 export function getPtyTerminalState(pty: ReadonlyTerminalStateRecord): RuntimeTerminalState {
   return pty.connected ? 'running' : pty.lastExitCode !== null ? 'exited' : 'unknown'
 }
+
+/** Whether the terminal a failed start waited on was closed by someone, which is no fault of its agent. */
+export function isOperatorClosedTerminalError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'terminalExitCause' in error &&
+    typeof error.terminalExitCause === 'object' &&
+    error.terminalExitCause !== null &&
+    'kind' in error.terminalExitCause &&
+    error.terminalExitCause.kind === 'operator_close'
+  )
+}

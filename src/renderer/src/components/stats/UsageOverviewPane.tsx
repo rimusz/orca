@@ -12,8 +12,7 @@ import { buildUsageOverview, formatUsageCost } from './usage-overview-model'
 import { formatSharePercent, formatTokens, formatUpdatedAt } from './usage-formatters'
 import { PromptCacheOverviewCard } from './PromptCacheOverviewCard'
 import { DailyIntensityGrid, ProviderUsageRow, TokenMixBar } from './usage-overview-sections'
-import { getIntlLocale, translate } from '@/i18n/i18n'
-import { useIntlLocale, useTranslate, type Translate } from '@/i18n/use-translate'
+import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import { appStoreActions } from '@/store/actions'
 
 export function UsageOverviewPane({

@@ -2916,7 +2916,14 @@
       "fallbackShared": "Shared list",
       "fallbackOwn": "Own list",
       "fallbackOffLabel": "Off",
-      "lastFallback": "Last moved from {{from}} to {{to}} on {{when}}."
+      "lastFallback": "Last moved from {{from}} to {{to}} on {{when}}.",
+      "autoArchive": "Archive idle chats",
+      "autoArchiveDescription": "Move finished chats to Archived after no activity for this long. Home Chat and the chat on screen stay. New activity brings a chat back.",
+      "autoArchiveOff": "Off",
+      "autoArchive30m": "After 30 minutes",
+      "autoArchive2h": "After 2 hours",
+      "autoArchive24h": "After 24 hours",
+      "autoArchive7d": "After 7 days"
     },
     "windowMaterial": {
       "description": "What shows behind translucent terminals. Requires restart.",

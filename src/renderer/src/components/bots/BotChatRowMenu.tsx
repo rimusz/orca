@@ -27,7 +27,11 @@ import {
 import type { Bot } from '../../../../shared/bot-types'
 import { botChatOffersDelete, type BotChatTreeChat } from '../../../../shared/bots/bot-chat-tree'
 import { canArchiveBotChat, isBotChatArchived } from '../../../../shared/bots/bot-chat-archive'
-import { setBotChatArchived, useBotChatArchive } from './use-bot-chat-archive'
+import {
+  setBotChatArchived,
+  useBotChatArchive,
+  useBotChatAutoArchiveView
+} from './use-bot-chat-archive'
 
 type MenuKind = 'dropdown' | 'context'
 
@@ -49,7 +53,8 @@ function BotChatMenuItems({
   const Separator = kind === 'context' ? ContextMenuSeparator : DropdownMenuSeparator
   const label = t('bots.chats.delete', 'Delete chat')
   const archive = useBotChatArchive()
-  const archived = isBotChatArchived(archive, bot.hostId, bot.id, chat)
+  const auto = useBotChatAutoArchiveView(bot)
+  const archived = isBotChatArchived(archive, bot.hostId, bot.id, chat, auto)
   const offersArchive = archived || canArchiveBotChat(chat)
   return (
     <>

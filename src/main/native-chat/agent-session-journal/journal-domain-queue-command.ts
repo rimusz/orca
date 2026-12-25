@@ -144,6 +144,7 @@ export function applyJournalDomainQueueCommand(
         ...(options ? { options } : {}),
         ...(options && input.optionsAgent ? { optionsAgent: input.optionsAgent } : {}),
         ...(input.targetSelection ? { targetSelection: input.targetSelection } : {}),
+        ...(input.targetSelection && input.defaultTarget ? { defaultTarget: true as const } : {}),
         ...(input.steerIntoTurnItemId ? { steerIntoTurnItemId: input.steerIntoTurnItemId } : {}),
         ...(input.deliveryMode !== undefined ? { deliveryMode: input.deliveryMode } : {}),
         ...(input.unattended !== undefined ? { unattended: input.unattended } : {})

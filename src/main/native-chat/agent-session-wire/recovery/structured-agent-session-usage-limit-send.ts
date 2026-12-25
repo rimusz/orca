@@ -247,6 +247,24 @@ export function takeUsageLimitLaunch(
   return true
 }
 
+/** Takes a launch as takeUsageLimitLaunch does; the release gives back the send and any restart
+ *  slot it took, for a send that did not act. Null when no launch is free. */
+export function reserveUsageLimitLaunch(
+  ...args: Parameters<typeof takeUsageLimitLaunch>
+): (() => void) | null {
+  const [, restarts, budget, id] = args
+  const hadRestart = restarts.has(id)
+  if (!takeUsageLimitLaunch(...args)) {
+    return null
+  }
+  return () => {
+    budget.sent -= 1
+    if (!hadRestart) {
+      restarts.delete(id)
+    }
+  }
+}
+
 /** Sends the oldest due continues and mail wakes, a few per pass. A chat with no live agent takes
  *  one of the restart slots and keeps it until it has finished or held it too long. */
 export async function sendDueUsageLimitContinues<
@@ -264,17 +282,11 @@ export async function sendDueUsageLimitContinues<
   due.sort((a, b) => a.at - b.at || a.cut.resetsAt - b.cut.resetsAt)
   pruneUsageLimitRestarts(deps, restarts, deps.now())
   for (const next of due) {
-    const hadRestart = restarts.has(next.id)
-    if (!takeUsageLimitLaunch(deps, restarts, budget, next.id)) {
+    // A send that did not act gives back its send and the restart slot it took.
+    const release = reserveUsageLimitLaunch(deps, restarts, budget, next.id)
+    if (!release) {
       onDeferred?.(next, 'queue_or_busy')
       continue
-    }
-    // A send that did not act gives back its send and the restart slot it took.
-    const release = (): void => {
-      budget.sent -= 1
-      if (!hadRestart) {
-        restarts.delete(next.id)
-      }
     }
     try {
       if ((await send(next.id, next.cut, next)) === false) {

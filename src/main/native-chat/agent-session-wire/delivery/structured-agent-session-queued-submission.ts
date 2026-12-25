@@ -7,7 +7,7 @@ type QueuedTarget = QueuedMessageRow['targetSelection']
 /** The journal submission a manual Send of a queued card writes. */
 export function queuedSendSubmission(
   clientMessageId: string,
-  row: Pick<QueuedMessageRow, 'fingerprint' | 'body'>,
+  row: Pick<QueuedMessageRow, 'fingerprint' | 'body' | 'defaultTarget'>,
   prepared: {
     options?: Record<string, string>
     targetSelection?: QueuedTarget
@@ -22,7 +22,12 @@ export function queuedSendSubmission(
     payloadFingerprint: row.fingerprint,
     body: row.body,
     ...(prepared.options ? { options: prepared.options } : {}),
-    ...clientTargetFields(prepared.targetSelection, provider, prepared.pick),
+    ...clientTargetFields(
+      prepared.targetSelection,
+      provider,
+      prepared.pick,
+      row.defaultTarget === true
+    ),
     fence,
     handoverRecorded: true
   }

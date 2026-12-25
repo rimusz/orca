@@ -26,6 +26,9 @@ export type SharedFallbackList = {
   edit: (next: FallbackAgentEntry[]) => void
   state: 'loading' | 'ready' | 'unsupported' | 'error'
   readOnly: boolean
+  /** Saved entries of agents this build does not know; kept after the shown rows, so they take up
+   *  rows of the cap too. */
+  hidden: number
 }
 
 /** The same write changed the agent names, which a server's reply only gives the entries' reader.
@@ -134,12 +137,19 @@ export function useSharedFallbackLists(
   )
   return {
     hostLabel,
-    chat: { list: chatList, edit: editChat, state: chatState, readOnly: chatEntries.readOnly },
+    chat: {
+      list: chatList,
+      edit: editChat,
+      state: chatState,
+      readOnly: chatEntries.readOnly,
+      hidden: withUnknownSharedFallbackEntries(saved, []).length
+    },
     worker: {
       list: workerList,
       edit: editWorker,
       state: workerState,
-      readOnly: workerEntries.readOnly
+      readOnly: workerEntries.readOnly,
+      hidden: withUnknownSharedWorkerFallbackEntries(saved, []).length
     }
   }
 }

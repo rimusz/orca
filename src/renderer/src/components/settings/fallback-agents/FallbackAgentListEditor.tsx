@@ -47,7 +47,8 @@ export function FallbackAgentListEditor({
   disabled = false,
   skipped,
   label,
-  catalogTarget
+  catalogTarget,
+  hidden = 0
 }: {
   value: readonly FallbackAgentEntry[]
   onChange: (next: FallbackAgentEntry[]) => void
@@ -57,15 +58,17 @@ export function FallbackAgentListEditor({
   label: string
   /** The host that runs the list, whose listed models each row offers; null keeps the catalog's. */
   catalogTarget: RuntimeClientTarget | null
+  /** Saved entries the list does not show but still count toward the cap. */
+  hidden?: number
 }): React.JSX.Element {
   const t = useTranslate()
   const listRef = useRef<HTMLOListElement>(null)
   const addRef = useRef<HTMLButtonElement>(null)
   const focusAfter = useRef<Focus>(null)
-  const addable = addableFallbackAgents(value)
+  const addable = addableFallbackAgents(value, hidden)
   // An agent whose listed models are all used gets a new row only on a typed model.
   const [typingFor, setTypingFor] = useState<FallbackAgentId | null>(null)
-  const typing = typingFor && fallbackAddNeedsModel(value, typingFor) ? typingFor : null
+  const typing = typingFor && fallbackAddNeedsModel(value, typingFor, hidden) ? typingFor : null
 
   // A moved or re-picked row's control keeps focus; a removed row hands it to the Add button.
   useEffect(() => {
@@ -225,7 +228,7 @@ export function FallbackAgentListEditor({
           disabled={disabled}
           onSave={(model) => {
             setTypingFor(null)
-            change(addFallbackEntryOnModel(value, typing, model), 'add')
+            change(addFallbackEntryOnModel(value, typing, model, hidden), 'add')
           }}
           onCancel={() => {
             focusAfter.current = 'add'
@@ -239,21 +242,15 @@ export function FallbackAgentListEditor({
           agents={addable}
           disabled={disabled || typing !== null}
           onPick={(agent) => {
-            if (fallbackAddNeedsModel(value, agent)) {
+            if (fallbackAddNeedsModel(value, agent, hidden)) {
               setTypingFor(agent)
               return 'typing'
             }
-            change(addFallbackEntry(value, agent), 'add')
+            change(addFallbackEntry(value, agent, hidden), 'add')
             return 'added'
           }}
         />
-        {value.length >= FALLBACK_AGENTS_MAX ? (
-          <span className="text-xs text-muted-foreground">
-            {t('settings.fallbackAgents.full', 'Up to {{count}} agents.', {
-              count: FALLBACK_AGENTS_MAX
-            })}
-          </span>
-        ) : null}
+        {value.length + hidden >= FALLBACK_AGENTS_MAX ? <FallbackListFullNote /> : null}
       </div>
     </div>
   )
@@ -340,5 +337,14 @@ function AddFallbackAgentMenu({
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+function FallbackListFullNote(): React.JSX.Element {
+  const t = useTranslate()
+  return (
+    <span className="text-xs text-muted-foreground">
+      {t('settings.fallbackAgents.full', 'Up to {{count}} agents.', { count: FALLBACK_AGENTS_MAX })}
+    </span>
   )
 }

@@ -106,7 +106,6 @@ export type WorkerGoneFact =
   | 'from'
   | 'lastOutput'
   | 'cause'
-  | 'closedBy'
   | 'warning'
   | 'leftover'
   | 'neverStarted'

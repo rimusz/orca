@@ -100,7 +100,19 @@ export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots 
         pairedBotRosters: this.pairedBotRosters.read,
         clientName: (installationId) => listeningClients(this, installationId)[0]?.name ?? null,
         scrubToolSecrets: (bot, agent) => this.scrubBotToolSecrets(bot, agent),
-        imessageBotId: () => this.imessageHost?.connectedBotId() ?? null
+        imessageBotId: () => this.imessageHost?.connectedBotId() ?? null,
+        automationTargetOf: (sessionId) => {
+          const root = createChatOrcaSessionIdResolver()(sessionId)
+          const id =
+            this.getExistingOrchestrationDbForReceipts()?.getBotConversationActsFor(
+              root
+            )?.automationId
+          return id
+            ? store()
+                .listAutomations?.()
+                .find((entry) => entry.id === id)?.bot
+            : undefined
+        }
       }),
       assertQueuedMessageAllowed: (sessionId: string, messageId: string) =>
         this.assertStructuredQueuedMessageAllowed(sessionId, messageId),

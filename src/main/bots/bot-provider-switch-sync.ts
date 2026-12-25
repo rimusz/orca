@@ -23,6 +23,7 @@ import type { NewChatPermissionSettings } from '../../shared/agent-launch/permis
 export type BotProviderSwitchSyncOptions = {
   rootOfSession?: (sessionId: string) => string
   platform?: NodeJS.Platform
+  automationTargetOf?: BotAgentFallbackDeps['automationTargetOf']
 }
 
 export function createBotProviderSwitchSync(

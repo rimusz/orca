@@ -107,11 +107,12 @@ export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots 
             this.getExistingOrchestrationDbForReceipts()?.getBotConversationActsFor(
               root
             )?.automationId
-          return id
-            ? store()
-                .listAutomations?.()
-                .find((entry) => entry.id === id)?.bot
-            : undefined
+          if (!id) {
+            return undefined
+          }
+          const automations = store().listAutomations?.()
+          const automation = automations?.find((entry) => entry.id === id)
+          return automation ? automation.bot : automations && 'deleted'
         }
       }),
       assertQueuedMessageAllowed: (sessionId: string, messageId: string) =>

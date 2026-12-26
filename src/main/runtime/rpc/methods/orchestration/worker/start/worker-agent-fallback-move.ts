@@ -12,6 +12,7 @@ import {
   type WorkerAgentFallbackMove
 } from '../../../../../orchestration/workers/turn-stops/worker-agent-fallback-handoff'
 import { stopReportId } from '../../../../../orchestration/workers/turn-stops/worker-turn-stop-report'
+import { readWorkerModelWaitStall } from '../../../../../orchestration/workers/turn-stops/worker-model-wait-stalls'
 import { readActingSessionRecord } from '../../../../orchestration/callers/orchestration-session-caller'
 import { startWorker } from '../worker-start-method'
 import { stopWorkerAndHelpers } from '../worker-stop'
@@ -23,7 +24,11 @@ import { formatFallbackEntry } from '../../../../../../../shared/settings/fallba
 
 const TRIGGER_WORDS = {
   'usage-limit': 'hit a usage, quota or rate limit',
-  'sign-in': 'is waiting on a sign-in'
+  'sign-in': 'is waiting on a sign-in',
+  'start-failed': 'could not start',
+  crashed: 'ended in the middle of a turn',
+  hung: 'made no progress, with no tool running, for 10 minutes',
+  'provider-unavailable': 'found its provider busy or unreachable'
 } as const
 
 /** Stops the limited or signed-out worker and starts its Task on the first fallback agent that starts,
@@ -37,17 +42,20 @@ export async function moveWorkerToFallbackAgent(
   const db = runtime.getOrchestrationDb()
   // The move runs later than the stop it answers: a worker stopped or settled since stays put.
   const current = db.dispatches.getDispatchContextById(dispatch.id)
-  if (!from || !current || !planWorkerAgentFallback(db, current, stop)) {
+  // A hang counts only while its silence lasts: output since then keeps the worker where it is.
+  const resumed = move.trigger === 'hung' && readWorkerModelWaitStall(dispatch.id) === undefined
+  if (!from || !current || resumed || !planWorkerAgentFallback(db, current, stop)) {
     move.report()
     return
   }
-  const stopped = await stopWorkerAndHelpers(runtime, dispatch.id, undefined).catch(
-    (error: unknown) => {
-      console.warn('[orchestration] could not stop a worker to move it on', dispatch.id, error)
-      return null
-    }
-  )
-  if (stopped?.state !== 'stopped' || stopped.alreadySettled) {
+  // A worker that already ended failed its Dispatch on its own: there is nothing to stop.
+  const stopped = move.ended
+    ? null
+    : await stopWorkerAndHelpers(runtime, dispatch.id, undefined).catch((error: unknown) => {
+        console.warn('[orchestration] could not stop a worker to move it on', dispatch.id, error)
+        return null
+      })
+  if (!move.ended && (stopped?.state !== 'stopped' || stopped.alreadySettled)) {
     // Still running, kept open, or stopped by someone else: its creator hears of the stop as before.
     move.report()
     return
@@ -111,7 +119,7 @@ export async function moveWorkerToFallbackAgent(
         mailbox: () => dispatchReportMailbox(db, dispatch),
         describe: (task) => ({
           subject: 'Worker could not move to a fallback agent',
-          body: `Worker ${stop.from} on ${move.fromAgent ?? 'its agent'} ${TRIGGER_WORDS[move.trigger]} on task ${task}. Orca stopped it to start the task on its fallback agents, and none is known to have started (${refusals.join('; ')}). ${recoveryAdvice(dispatch, attempt)}`
+          body: `Worker ${stop.from} on ${move.fromAgent ?? 'its agent'} ${TRIGGER_WORDS[move.trigger]} on task ${task}. ${move.ended ? 'It had ended, and Orca tried' : 'Orca stopped it'} to start the task on its fallback agents, and none is known to have started (${refusals.join('; ')}). ${recoveryAdvice(dispatch, attempt)}`
         }),
         payload: {
           taskId: dispatch.task_id,
@@ -194,7 +202,7 @@ function tellCreator(
         mailbox: () => dispatchReportMailbox(db, dispatch),
         describe: (task) => ({
           subject: `Worker moved to fallback agent ${started.agent}`,
-          body: `Worker ${stop.from} on ${move.fromAgent ?? 'its agent'} ${TRIGGER_WORDS[move.trigger]}, so Orca stopped it and started task ${task} on ${started.agent}${next ? ` as Dispatch ${next}` : ''}, in the same workspace.${skipped} Its report comes from that worker.`
+          body: `Worker ${stop.from} on ${move.fromAgent ?? 'its agent'} ${TRIGGER_WORDS[move.trigger]}, so Orca ${move.ended ? '' : 'stopped it and '}started task ${task} on ${started.agent}${next ? ` as Dispatch ${next}` : ''}, in the same workspace.${skipped} Its report comes from that worker.`
         }),
         payload: {
           taskId: dispatch.task_id,

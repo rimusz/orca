@@ -42,7 +42,7 @@ import {
 import {
   readBotTurnLastEndedAt,
   readBotTurnPromptCache
-} from '../bot-turn-usage/bot-turn-usage-store'
+} from '../bot-turn-usage/bot-turn-usage-reads'
 import type { OrchestrationDbConnection } from '../orchestration-db'
 import type {
   OrchestrationReaderRequest,

@@ -132,7 +132,7 @@ export function start(
         await work.currentWork()
       )
     },
-    ...usageLimitContinueHostCalls(host, context.now),
+    ...usageLimitContinueHostCalls(host, context),
     publish: delivery.publishStatus,
     accountSwitch: createAccountSwitchController(
       context,

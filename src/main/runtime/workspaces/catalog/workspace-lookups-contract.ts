@@ -178,7 +178,6 @@ export const WORKSPACE_LOOKUPS_API = [
   'findWorkspaceReferences',
   'getExplicitSessionWorktreeIdSelector',
   'getKnownWorktreeIdForPty',
-  'getSharedFallbackAgents',
   'invalidateResolvedWorktreeCache',
   'invalidateSshWorktreeScanCache',
   'invalidateWorktreeCatalog',

@@ -35,6 +35,7 @@ import type {
   WorkerDispatchAwaitingUsage,
   WorkerDispatchUsage
 } from '../../workers/usage/worker-dispatch-usage-summary'
+import type { PromptCacheSummary } from '../../../../../shared/agent-usage/prompt-cache/prompt-cache-stats'
 
 /** Each read the thread runs, by name, with its arguments and answer. */
 export type OrchestrationReads = {
@@ -104,6 +105,17 @@ export type OrchestrationReads = {
   workerDispatchUsage: {
     args: { now: number }
     value: WorkerDispatchUsage[]
+  }
+  botTurnLastEndedAt: {
+    args: { sessionId: string; before: number }
+    value: number | null
+  }
+  botTurnPromptCache: {
+    args: { now: number }
+    value: {
+      byBot: { botId: string; summary: PromptCacheSummary }[]
+      byProvider: { provider: string | null; summary: PromptCacheSummary }[]
+    }
   }
   linkedWorkerReportsAndReasons: {
     args: { reportDispatchIds: readonly string[]; reasonDispatchIds: readonly string[] }

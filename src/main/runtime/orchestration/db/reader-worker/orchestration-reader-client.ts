@@ -70,6 +70,12 @@ const IN_PLACE: {
   workerDispatchUsage: () => {
     throw new Error('workerDispatchUsage needs an orchestration database file')
   },
+  botTurnLastEndedAt: () => {
+    throw new Error('botTurnLastEndedAt needs an orchestration database file')
+  },
+  botTurnPromptCache: () => {
+    throw new Error('botTurnPromptCache needs an orchestration database file')
+  },
   connectorWorkerCandidates: (connection, args) =>
     readConnectorWorkerCandidates(connection, args.sessionIds, args.now),
   workerTerminalListPage: (connection, args) => readWorkerTerminalListPage(connection, args),

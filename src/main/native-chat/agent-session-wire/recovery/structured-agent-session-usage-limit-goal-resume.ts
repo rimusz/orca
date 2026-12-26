@@ -3,6 +3,8 @@ import { structuredAgentSessionPayloadFingerprint } from '../../../../shared/age
 import type { AgentSessionThreadGoalChange } from '../../../../shared/agent-session/thread-goals/agent-session-thread-goal-wire'
 import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
 import { refuseThreadGoalUnsupported } from '../operations/structured-agent-session-thread-goal'
+import { refuseUnsupportedTargetPick } from '../operations/structured-agent-session-target-selection'
+import type { StructuredAgentSessionMutationContext } from '../operations/structured-agent-session-mutation-context'
 import type { UsageLimitContinueDeps } from './structured-agent-session-usage-limit-continue-deps'
 
 type GoalHost = Pick<
@@ -24,12 +26,14 @@ const ACTIVE: AgentSessionThreadGoalChange = {
 /** The automatic continue's calls into the host, made as Orca's own usage-limit caller. */
 export function usageLimitContinueHostCalls(
   host: GoalHost,
-  now: () => number
-): Pick<UsageLimitContinueDeps, 'send' | 'resumeStoppedGoal'> {
+  context: Pick<StructuredAgentSessionMutationContext, 'deps' | 'now'>
+): Pick<UsageLimitContinueDeps, 'send' | 'resumeStoppedGoal' | 'canSwitchTo'> {
   return {
     send: (params) => host.send(CALLER, params),
+    canSwitchTo: (record, agent) =>
+      refuseUnsupportedTargetPick(context.deps, record, agent) === null,
     resumeStoppedGoal: (id, continueId) =>
-      resumeUsageLimitedThreadGoal(host, id, continueId, now()).catch((error: unknown) =>
+      resumeUsageLimitedThreadGoal(host, id, continueId, context.now()).catch((error: unknown) =>
         host.deps.logger.warn('resuming the usage-limited goal failed', {
           scope: 'usage-limit-continue',
           sessionId: id,

@@ -9,9 +9,13 @@ import type { UsageLimitContinueDeps } from './structured-agent-session-usage-li
 import type { UsageLimitFallbackEntry } from './structured-agent-session-usage-limit-fallback-types'
 import {
   sendUsageLimitProviderFallback,
-  UsageLimitProviderFallbackRunner,
-  type UsageLimitFallbackAttempt
+  UsageLimitProviderFallbackRunner
 } from './structured-agent-session-usage-limit-fallback'
+import {
+  FALLBACK_RETRY_MS,
+  UsageLimitFallbackMoves,
+  type UsageLimitFallbackAttempt
+} from './structured-agent-session-usage-limit-fallback-move-of'
 
 const RESET_AT = 1_800_000_000_000
 
@@ -41,6 +45,7 @@ function harness(initialOrder: Step[], unavailable: StructuredAgentId[] = []) {
   let current: HostUsageLimitCut | null = limited
   let currentRecord = record
   let asleep = false
+  let clock = RESET_AT - 500
   const deps = {
     sessions: new Map(),
     readLoadedCut: async () => current,
@@ -80,7 +85,7 @@ function harness(initialOrder: Step[], unavailable: StructuredAgentId[] = []) {
       return { ok: true }
     },
     publish: () => {},
-    now: () => RESET_AT - 500
+    now: () => clock
   } as unknown as UsageLimitContinueDeps
   const cold = {
     has: () => true,
@@ -100,7 +105,8 @@ function harness(initialOrder: Step[], unavailable: StructuredAgentId[] = []) {
     setCut: (cut: HostUsageLimitCut | null) => (current = cut),
     setRecord: (next: AgentSessionRecord) => (currentRecord = next),
     setAsleep: (next: boolean) => (asleep = next),
-    setOrder: (next: Step[]) => (order = next)
+    setOrder: (next: Step[]) => (order = next),
+    advance: (ms: number) => (clock += ms)
   }
 }
 
@@ -155,6 +161,29 @@ describe('usage-limit provider fallback', () => {
       options: { model: 'sonnet' }
     })
     expect(onOpus.events).toEqual(['begin chat-1 claude:sonnet'])
+  })
+
+  it('notes a same-agent move before the moved model is saved', async () => {
+    const rig = harness([{ agent: 'claude', model: 'opus' }])
+    const moves = new UsageLimitFallbackMoves()
+    let seenWhileSaving: string | undefined
+    Object.assign(rig.deps.host.store, {
+      replaceSessionOptions: async () => {
+        seenWhileSaving = moves.sentFor('chat-1', 'turn-1')
+        return record
+      }
+    })
+    const outcome = await sendUsageLimitProviderFallback({
+      deps: rig.deps,
+      cold: rig.cold,
+      attempts: rig.attempts,
+      id: 'chat-1',
+      cut: limited,
+      moves
+    })
+    expect(outcome).toBe('sent')
+    const sent = rig.sends[0] as { envelope: { clientOperationId: string } }
+    expect(seenWhileSaving).toBe(sent.envelope.clientOperationId)
   })
 
   it('resumes the goal the limit stopped once the move is accepted', async () => {
@@ -229,6 +258,33 @@ describe('usage-limit provider fallback', () => {
     const admitted = admitAfter(rig, () => {})
     expect(await rig.move()).toBe('sent')
     expect(admitted).toEqual([true])
+  })
+
+  it('keeps a move whose admission read failed unsent and retryable', async () => {
+    const rig = harness(['codex'])
+    const read = rig.cold.read
+    ;(rig.cold as { read: unknown }).read = async () => {
+      throw new Error('read failed')
+    }
+    const sentAgents: unknown[] = []
+    ;(rig.deps as { send: unknown }).send = async (params: {
+      beforeRun?: () => Promise<void>
+      targetSelection?: { agent?: string }
+    }) => {
+      await params.beforeRun!()
+      sentAgents.push(params.targetSelection?.agent)
+      return { ok: true }
+    }
+    await rig.move()
+    expect(rig.attempts.get('chat-1')).toMatchObject({ count: 1 })
+    expect(rig.attempts.get('chat-1')?.sent).toBeUndefined()
+    expect(rig.events).toEqual(['begin chat-1 codex', 'abort chat-1'])
+    expect(sentAgents).toEqual([])
+
+    ;(rig.cold as { read: unknown }).read = read
+    rig.advance(FALLBACK_RETRY_MS + 1)
+    expect(await rig.move()).toBe('sent')
+    expect(sentAgents).toEqual(['codex'])
   })
 
   it('takes a restart slot for the new agent even while the old one is live', async () => {
@@ -397,4 +453,13 @@ describe('usage-limit provider fallback', () => {
     expect(await runner.remaining(['chat-1'])).toEqual(['chat-1'])
     expect(rig.sends).toHaveLength(1)
   })
+})
+
+it('keeps an earlier move of a chat that moved again, so a run on that turn still follows it', () => {
+  const moves = new UsageLimitFallbackMoves()
+  moves.note('chat', 'turn-a', 'move-a')
+  moves.note('chat', 'turn-b', 'move-b')
+  expect(moves.sentFor('chat', 'turn-a')).toBe('move-a')
+  expect(moves.sentFor('chat', 'turn-b')).toBe('move-b')
+  expect(moves.sentFor('other', 'turn-a')).toBeUndefined()
 })

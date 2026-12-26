@@ -7,6 +7,7 @@ import type { GlobalSettings } from '../../../../../shared/settings/global-setti
 import {
   readSharedFallbackEntries,
   sharedFallbackSettingWrite,
+  withUnknownSharedFallbackEntries,
   type FallbackAgentEntry
 } from '../../../../../shared/settings/fallback-agent-entries'
 import { SettingsRow } from '../form-controls/SettingsFormControls'
@@ -59,8 +60,15 @@ export function SharedFallbackAgentsSetting({
     setWritten(pending)
   }
   const namesNow = pending ? pending.names : readNames
-  const update = async (next: FallbackAgentEntry[]): Promise<void> => {
+  const saved = {
+    sharedFallbackAgents: namesNow,
+    sharedFallbackEntries: setting.state === 'ready' ? setting.value : []
+  }
+  // Unknown agents are kept after the shown rows, so they take up rows of the cap too.
+  const hidden = withUnknownSharedFallbackEntries(saved, []).length
+  const update = async (edited: FallbackAgentEntry[]): Promise<void> => {
     const stale = JSON.stringify(readNames)
+    const next = withUnknownSharedFallbackEntries(saved, edited)
     if (await entries.update(next)) {
       const { sharedFallbackAgents } = sharedFallbackSettingWrite({ sharedFallbackEntries: next })
       setWritten({ scope, stale, names: sharedFallbackAgents })
@@ -99,6 +107,7 @@ export function SharedFallbackAgentsSetting({
             label={title}
             value={list}
             catalogTarget={hostScope.target}
+            hidden={hidden}
             disabled={!ready}
             onChange={editList}
           />

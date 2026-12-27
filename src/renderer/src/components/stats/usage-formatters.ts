@@ -1,5 +1,6 @@
 import { getIntlLocale, translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
+import { formatCompactThousandsAndUp } from '@/lib/compact-count-format'
 
 const TOKEN_UNITS_BELOW_BILLION = [
   { divisor: 1_000, suffix: 'k' },
@@ -18,6 +19,19 @@ export function formatTokens(value: number, intlLocale: string = getIntlLocale()
     }
   }
   return `${(value / 1_000_000_000).toFixed(1)}B`
+}
+
+export function formatAutomationTokens(
+  value: number | null | undefined,
+  intlLocale: string = getIntlLocale()
+): string {
+  if (!value) {
+    return '0'
+  }
+  if (value >= 1_000) {
+    return formatCompactThousandsAndUp(value, 'M')
+  }
+  return value.toLocaleString(intlLocale)
 }
 
 /** A share as a percent; within 1% of either end it keeps two decimals, so 99.98% never reads 100%. */

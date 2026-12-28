@@ -166,12 +166,9 @@ export async function sendUsageLimitProviderFallback(args: {
     })
     if (result.ok) {
       // Noted before the model is kept, as the moved turn can start while that write is pending.
-      args.moves?.note(id, cut.turnItemId, mutation.envelope.clientOperationId)
-      attempts.set(id, {
-        ...attempt,
-        sent: true,
-        sentMove: { clientMessageId: sentId, entry: fallbackEntryKey(to), agent: to.agent }
-      })
+      const sentMove = { clientMessageId: sentId, entry: fallbackEntryKey(to), agent: to.agent }
+      args.moves?.note(id, cut.turnItemId, sentMove)
+      attempts.set(id, { ...attempt, sent: true, sentMove })
       if (to.agent === record.provider) {
         await keepMovedModel(deps, id, to, record.options)
       }

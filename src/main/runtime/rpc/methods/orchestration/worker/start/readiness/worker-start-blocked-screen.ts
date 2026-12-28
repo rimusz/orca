@@ -1,14 +1,18 @@
 import type { OrcaRuntimeService } from '../../../../../../orca-runtime'
+import type { RuntimeTerminalWaitBlockedReason } from '#shared/terminal/runtime/runtime-terminal-contracts'
 
-/** Whether the pane still shows a screen only a person can answer: one tail read, no waiter kept. */
+/** The screen only a person can answer that the pane still shows, else null: one tail read, no
+ *  waiter kept. */
 export async function stillBlocked(
   runtime: Pick<OrcaRuntimeService, 'waitForTerminal'>,
   terminalHandle: string
-): Promise<boolean> {
+): Promise<RuntimeTerminalWaitBlockedReason | null> {
   const probe = await runtime
     .waitForTerminal(terminalHandle, { condition: 'tui-idle', launchReadiness: true, timeoutMs: 1 })
     .catch(() => null)
   return probe?.satisfied === false && probe.blockedReason !== undefined
+    ? probe.blockedReason
+    : null
 }
 
 /** Resolves on the pane's next output, its exit or an abort, whichever is first. */

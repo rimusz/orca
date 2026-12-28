@@ -6,7 +6,7 @@ import {
 import { canonicalOrcaSessionId } from '../../addressing/session-lineage/canonical-orca-session-id'
 import { readWorkerPresence } from '../../db/worker-presence/worker-presence-store'
 import { observeWorker } from './worker-presence-report'
-import { START_BLOCKED_FENCE } from './awaiting-worker-start-report'
+import { isStartBlockedFence } from './awaiting-worker-start-report'
 import { WORKER_AGENT_STARTING_STAGE } from '../../db/worker-dispatch/worker-awaiting-agent-stage'
 import { RETAINED_CHAT_BEFORE_BRIEF_STAGE } from '../../db/worker-dispatch/restart-cut-worker-start'
 import { SUBMIT_WITHHELD_STAGE, type UnconfirmedStartEvidence } from './unconfirmed-start-evidence'
@@ -77,7 +77,7 @@ export function observeUnconfirmedWorkerStart(
   // Any presence but this alert's own was reported as its own news; a working or resting worker
   // also proves its turn ran, and an alert is never sent twice.
   // A start-blocked prompt was seen before the brief went in, so it proves no turn ran.
-  if (seen && seen.fence !== START_UNCONFIRMED_FENCE && seen.fence !== START_BLOCKED_FENCE) {
+  if (seen && seen.fence !== START_UNCONFIRMED_FENCE && !isStartBlockedFence(seen.fence)) {
     if (seen.presence !== 'gone') {
       confirmUnknownWorkerStart(db, dispatchId)
     }

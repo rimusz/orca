@@ -223,10 +223,18 @@ async function watch(
             ptyId(),
             AbortSignal.any([signal, checked.signal, clock.expired, quiet.signal])
           )
-          const gone =
-            !(await readLeftOpenHold(start)) && !(await stillBlocked(runtime, terminalHandle))
+          const shown: RuntimeTerminalWaitBlockedReason | null = (await readLeftOpenHold(start))
+            ? blocked
+            : await stillBlocked(runtime, terminalHandle)
+          const gone = !shown
           if (gone) {
             checked.abort()
+          } else if (shown !== blocked) {
+            blocked = shown
+            // A sign-in after another screen is reported, so it can move the worker to a backup.
+            if (shown === 'agent-sign-in-prompt' && awaiting()) {
+              await reportBlocked(shown)
+            }
           }
           await repaint
           clearTimeout(quietTimer)

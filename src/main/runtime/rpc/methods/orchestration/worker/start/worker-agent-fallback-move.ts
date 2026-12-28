@@ -4,7 +4,6 @@ import type { OrchestrationSessionCaller } from '../../../../../orchestration/ad
 import { resolveOrcaSessionParty } from '../../../../../orchestration/addressing/orchestration-party'
 import type { OrchestrationDb } from '../../../../../orchestration/db/orchestration-db'
 import type { DispatchContextRow } from '../../../../../orchestration/db/orchestration-records'
-import { readWorkerPresence } from '../../../../../orchestration/db/worker-presence/worker-presence-store'
 import { OrchestrationError } from '../../../../../orchestration/orchestration-error'
 import { dispatchReportMailbox } from '../../../../../orchestration/workers/reports/dispatch-report-mailbox'
 import { escalateWorkerFailure } from '../../../../../orchestration/workers/reports/worker-failure-escalation'
@@ -47,7 +46,7 @@ export async function moveWorkerToFallbackAgent(
   // A hang counts only while its silence lasts: output since then keeps the worker where it is.
   const resumed =
     (move.trigger === 'hung' && readWorkerModelWaitStall(dispatch.id) === undefined) ||
-    (readWorkerPresence(db, dispatch.id)?.generation ?? null) !== move.presenceGeneration
+    (move.presence !== undefined && move.presence.current() !== move.presence.generation)
   if (!from || !current || resumed || !planWorkerAgentFallback(db, current, stop)) {
     move.report()
     return

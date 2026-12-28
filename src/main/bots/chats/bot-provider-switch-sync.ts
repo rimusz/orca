@@ -127,11 +127,17 @@ export function createBotDefaultTargetResolver(
   deps: BotProviderSwitchSyncOptions & {
     botOfRecord: (record: AgentSessionRecord) => Bot | null
     getSettings: () => Parameters<typeof botEffectiveLaunchOptions>[0]
+    heldOnFallback?: (record: AgentSessionRecord, bot: Bot) => boolean
   }
 ) {
   return (record: AgentSessionRecord): StructuredAgentSessionTargetSelection | undefined => {
     const bot = deps.botOfRecord(record)
-    if (!bot || bot.agent === record.provider || record.defaultSwitchDismissedAt !== undefined) {
+    if (
+      !bot ||
+      bot.agent === record.provider ||
+      record.defaultSwitchDismissedAt !== undefined ||
+      deps.heldOnFallback?.(record, bot)
+    ) {
       return undefined
     }
     const { sessionId } = record
@@ -180,7 +186,10 @@ export function createBotProviderSwitchWiring(
       ...deps,
       fallbackSwitched: agentFallback.switched
     }),
-    resolveDefaultTargetSelection: createBotDefaultTargetResolver(deps),
+    resolveDefaultTargetSelection: createBotDefaultTargetResolver({
+      ...deps,
+      heldOnFallback: agentFallback.heldOnFallback
+    }),
     configuredPermissionMode: createConfiguredPermissionMode(deps)
   }
 }

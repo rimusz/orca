@@ -15,7 +15,7 @@ import { stopReportId } from '../../../../../orchestration/workers/turn-stops/wo
 import { readWorkerModelWaitStall } from '../../../../../orchestration/workers/turn-stops/worker-model-wait-stalls'
 import { readActingSessionRecord } from '../../../../orchestration/callers/orchestration-session-caller'
 import { startWorker } from '../worker-start-method'
-import { stopWorkerAndHelpers } from '../worker-stop'
+import { stopWorkerAndHelpers, withStoppedHelpers } from '../worker-stop'
 import { WORKER_AGENT_UNAVAILABLE } from './launch/worker-agent-host-preflight'
 import type { WorkerStartInput } from './worker-start-input'
 import { workerFallbackFields } from '#shared/orchestration/workers/worker-agent-fallback'
@@ -61,7 +61,7 @@ export async function moveWorkerToFallbackAgent(
     move.report()
     return
   }
-  const running = helpersNotStopped(stopped)
+  const running = helpersNotStopped(stopped ?? (await stopEndedWorkerHelpers(runtime, dispatch.id)))
   if (running.length > 0) {
     // A helper may still write in the workspace, so no backup starts beside it.
     tellHelpersRunning(runtime, move, running)
@@ -144,6 +144,23 @@ export async function moveWorkerToFallbackAgent(
     )
     return db.inbox.getMessageById(id) !== undefined
   })
+}
+
+/** A worker that ended on its own may leave helpers running; they stop before a backup starts. */
+function stopEndedWorkerHelpers(
+  runtime: OrcaRuntimeService,
+  dispatchId: string
+): Promise<WorkerStopReceipt> {
+  const ended: WorkerStopReceipt = {
+    dispatchId,
+    state: 'failed',
+    alreadySettled: true,
+    processAction: 'none'
+  }
+  return withStoppedHelpers(runtime, dispatchId, undefined, ended).catch((error: unknown) => ({
+    ...ended,
+    helperStopError: errorMessage(error)
+  }))
 }
 
 /** Each helper whose stop is not confirmed, and why; any of them may still be working. */

@@ -175,11 +175,17 @@ export class WorkerAgentFallbackHandoffs {
     let delivered = false
     // The stop stays pending on disk until mail of the move is written, so a restart still owes it.
     const written = (write: () => boolean) => {
-      const sent = write()
-      if (sent) {
+      try {
+        if (!write()) {
+          return false
+        }
         stored()
+        return true
+      } catch (error) {
+        // A failed database read keeps the mail owed for the next try; writing it again is idempotent.
+        console.warn('[orchestration] a fallback move’s mail could not be written', id, error)
+        return false
       }
-      return sent
     }
     const deliver = (write: () => boolean) => {
       delivered = true

@@ -16,6 +16,8 @@ import {
 } from '../../../../../orchestration/workers/turn-stops/awaiting-worker-start-report'
 import { workerAgentFallbackHandOff } from '../../../../../orchestration/workers/turn-stops/worker-agent-fallback-handoff'
 import { isAgentExitedBeforeReady } from './readiness/worker-start-never-ready'
+import { OrchestrationError } from '../../../../../orchestration/orchestration-error'
+import { agentFallbackFailureTrigger } from '#shared/agent-session/failures/agent-fallback-failure-trigger'
 import {
   isUnknownWorkerStartOutcome,
   monitorWorkerSetup,
@@ -115,6 +117,24 @@ async function readExitedAgentScreen(
   }
 }
 
+/** A chat agent that refused the brief with a typed failure a fallback agent can answer. */
+function agentStartFailureKind(args: WorkerStartFailureArgs): string | undefined {
+  const { error } = args
+  if (
+    !args.structuredSession ||
+    !(error instanceof OrchestrationError) ||
+    error.code !== 'dispatch_preamble_undelivered'
+  ) {
+    return undefined
+  }
+  const { data } = error
+  const kind =
+    typeof data === 'object' && data !== null && 'failureKind' in data
+      ? data.failureKind
+      : undefined
+  return typeof kind === 'string' && agentFallbackFailureTrigger(kind) ? kind : undefined
+}
+
 function failedWorkerStartReceipt(
   args: WorkerStartFailureArgs,
   exitScreen: { screen: string | undefined } | null = null
@@ -167,12 +187,18 @@ function failedWorkerStartReceipt(
       workerAgentFallbackHandOff(args.runtime)
     )
   } else if (!unknown) {
+    const startFailureKind = agentStartFailureKind(args)
     reportFailedWorkerStart(
       args.db,
       worker,
       (handle, type) => args.runtime.notifyMessageArrived(handle, type),
       undefined,
-      warning ? { warning } : undefined
+      {
+        ...(warning ? { warning } : {}),
+        ...(startFailureKind
+          ? { startFailureKind, agentFallback: workerAgentFallbackHandOff(args.runtime) }
+          : {})
+      }
     )
   }
   if (!unknown) {

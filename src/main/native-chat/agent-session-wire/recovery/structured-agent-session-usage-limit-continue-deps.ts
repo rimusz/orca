@@ -58,6 +58,8 @@ export type UsageLimitContinueDeps = UsageLimitCutReads & {
   publish: (id: string) => void
   /** Whether the host can move the chat to `agent`; absent counts every agent as one it can. */
   canSwitchTo?: (record: AgentSessionRecord, agent: StructuredAgentId) => boolean
+  /** Whether the agent switch of the taken send `clientMessageId` refused it after all. */
+  moveRefused?: (id: string, clientMessageId: string) => Promise<boolean>
   /** Runs after the automatic continue `continueId` was accepted; never rejects. */
   resumeStoppedGoal?: (id: string, continueId: string) => Promise<void>
   /** True while the chat is starting or running a turn; when set, caps the chats a sweep restarts. */

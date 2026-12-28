@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { structuredAgentSessionPayloadFingerprint } from '../../../../shared/agent-session/lifecycle/operations/structured-agent-session-mutation'
 import type { AgentSessionThreadGoalChange } from '../../../../shared/agent-session/thread-goals/agent-session-thread-goal-wire'
+import { readAgentSessionFailureFact } from '#shared/agent-session/failures/agent-session-failure'
 import { isChatDistroAsleep } from '../../../runtime/agent-session/records/agent-session-passive-read-folder'
 import type { StructuredAgentSessionHost } from '../host/structured-agent-session-host'
 import { refuseThreadGoalUnsupported } from '../operations/structured-agent-session-thread-goal'
@@ -28,7 +29,10 @@ const ACTIVE: AgentSessionThreadGoalChange = {
 export function usageLimitContinueHostCalls(
   host: GoalHost,
   context: Pick<StructuredAgentSessionMutationContext, 'deps' | 'now'>
-): Pick<UsageLimitContinueDeps, 'send' | 'resumeStoppedGoal' | 'canSwitchTo' | 'distroAsleep'> {
+): Pick<
+  UsageLimitContinueDeps,
+  'send' | 'resumeStoppedGoal' | 'canSwitchTo' | 'distroAsleep' | 'moveRefused'
+> {
   const { store, resolveWorkspacePath, logger } = context.deps
   return {
     distroAsleep: async (id) => {
@@ -46,6 +50,16 @@ export function usageLimitContinueHostCalls(
       }
     },
     send: (params) => host.send(CALLER, params),
+    moveRefused: async (id, clientMessageId) => {
+      try {
+        const submission = await (
+          await host.conversation(id)
+        ).journal.reads.submission(clientMessageId)
+        return readAgentSessionFailureFact(submission?.rejection)?.kind === 'agentSwitchFailed'
+      } catch {
+        return false
+      }
+    },
     canSwitchTo: (record, agent) =>
       refuseUnsupportedTargetPick(context.deps, record, agent) === null,
     resumeStoppedGoal: (id, continueId) =>

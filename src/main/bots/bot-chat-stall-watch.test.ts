@@ -77,7 +77,10 @@ function rig() {
 describe('a bot chat stall watch', () => {
   afterEach(() => setStructuredAgentSessionHost(null))
 
-  it('never cuts a child agent’s tool that was running when the journal reattached', async () => {
+  it.each([
+    ['a child agent’s tool that was running when the journal reattached', false],
+    ['a turn whose running tools could not be read when the journal reattached', true]
+  ])('never cuts %s', async (_case, scanFails) => {
     const turn: AgentJournalRenderItem = {
       itemId: 'turn',
       revision: 1,
@@ -107,7 +110,12 @@ describe('a bot chat stall watch', () => {
             attribution: unknown,
             item: unknown
           ) => void
-        ) => visit(childTool.itemId, childTool.sequence, childTool.body, undefined, childTool),
+        ) => {
+          if (scanFails) {
+            throw new Error('tool scan failed')
+          }
+          visit(childTool.itemId, childTool.sequence, childTool.body, undefined, childTool)
+        },
         item: async () => undefined
       }
     }

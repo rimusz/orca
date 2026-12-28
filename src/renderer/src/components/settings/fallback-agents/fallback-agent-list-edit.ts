@@ -9,6 +9,7 @@ import {
   fallbackEntryKey,
   fallbackModelChoices,
   fallbackModelRefusalReason,
+  fallbackTakesUnlistedModels,
   normalizeFallbackEntryList,
   type FallbackModelRefusalReason,
   type FallbackAgentEntry
@@ -46,6 +47,28 @@ export function addFallbackEntry(
 ): Entry[] {
   const entry = list.length + hidden < FALLBACK_AGENTS_MAX ? newEntryFor(list, agent) : null
   return entry ? normalizeFallbackEntryList([...list, entry]) : [...list]
+}
+
+/** Whether adding `agent` needs a typed model: every model it lists is used, but it runs others. */
+export function fallbackAddNeedsModel(list: readonly Entry[], agent: FallbackAgentId): boolean {
+  return (
+    list.length < FALLBACK_AGENTS_MAX &&
+    newEntryFor(list, agent) === null &&
+    fallbackTakesUnlistedModels(agent)
+  )
+}
+
+/** `list` with `agent` last on the typed `model`; unchanged when full, refused or a repeat. */
+export function addFallbackEntryOnModel(
+  list: readonly Entry[],
+  agent: FallbackAgentId,
+  model: string
+): Entry[] {
+  const draft = [...list, { agent }]
+  if (list.length >= FALLBACK_AGENTS_MAX || fallbackCustomModelRefusal(draft, list.length, model)) {
+    return [...list]
+  }
+  return normalizeFallbackEntryList([...list, { agent, model: model.trim() }])
 }
 
 export function removeFallbackEntry(list: readonly Entry[], index: number): Entry[] {
@@ -123,7 +146,7 @@ function replaceEntry(list: readonly Entry[], index: number, entry: Entry): Entr
 }
 
 /** The agents the Add menu offers: none once the list is full, and only agents with a model the
- *  list does not have yet. */
+ *  list does not have yet or that run a model typed for the new row. */
 export function addableFallbackAgents(
   list: readonly Entry[],
   hidden = 0,
@@ -131,7 +154,9 @@ export function addableFallbackAgents(
 ): FallbackAgentId[] {
   return list.length + hidden >= FALLBACK_AGENTS_MAX
     ? []
-    : choices.filter((agent) => newEntryFor(list, agent) !== null)
+    : choices.filter(
+        (agent) => newEntryFor(list, agent) !== null || fallbackAddNeedsModel(list, agent)
+      )
 }
 
 export type FallbackModelChoice = { id: string; label: string }

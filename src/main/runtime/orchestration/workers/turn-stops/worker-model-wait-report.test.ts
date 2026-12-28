@@ -146,6 +146,42 @@ describe('the model-wait notice', () => {
     db.close()
   })
 
+  it('never moves a chat worker whose agent keeps retrying a busy provider outside its journal', async () => {
+    const db = new OrchestrationDb(':memory:')
+    const run = db.runs.createRun({
+      objective: 'ship',
+      coordinatorHandle: 'term_coordinator',
+      coordinatorPaneKey: 'tab_coordinator:11111111-1111-4111-8111-111111111111'
+    })
+    const taskId = db.tasks.createTask({ spec: 'work', runId: run.id }).id
+    createRootDispatch(db, taskId, formatOrcaSessionAddress(SESSION))
+    const retries: { onRetry?: () => void } = {}
+    const journal: ChatModelWaitJournal = {
+      observe: (_sessionId, _onItems, onSeed) => {
+        onSeed('ready')
+        return () => {}
+      },
+      observeRetries: (_sessionId, onRetry) => {
+        retries.onRetry = onRetry
+        return () => {}
+      }
+    }
+    const agentFallback = vi.fn(() => true)
+    const watch = new ChatWorkerModelWait(
+      { getDb: () => db, notify: () => {}, isWaitingForMail: () => false, agentFallback },
+      journal
+    )
+    watch.observe(SESSION, 'working')
+    for (let minute = 0; minute < 30; minute += 5) {
+      await vi.advanceTimersByTimeAsync(5 * MINUTE)
+      retries.onRetry?.()
+    }
+    expect(agentFallback).not.toHaveBeenCalled()
+    expect(db.runDeliveries.getUnreadRunMailbox(run.id, 100, ['escalation'])).toHaveLength(0)
+    watch.dispose()
+    db.close()
+  })
+
   it('tells the coordinator of a silent worker whose tool scan failed, but never moves it as hung', async () => {
     const db = new OrchestrationDb(':memory:')
     const run = db.runs.createRun({

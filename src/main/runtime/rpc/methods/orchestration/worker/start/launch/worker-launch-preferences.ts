@@ -159,7 +159,10 @@ export function resolveWorkerLaunchPreferences(
         warning: formatDroppedInheritedLaunchWarning(args, checked.refusal.message)
       }
     }
-    throw new OrchestrationError(checked.refusal.code, checked.refusal.message)
+    // Checked before the start's first effect, so a fallback move can try its next agent.
+    throw new OrchestrationError(checked.refusal.code, checked.refusal.message, {
+      effectsApplied: false
+    })
   }
   const { preferences } = checked
   return {

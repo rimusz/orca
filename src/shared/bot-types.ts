@@ -37,6 +37,7 @@ export {
   BotSchema,
   type BotAgent,
   type BotLastFallback,
+  type BotFallbackHold,
   type BotItemsStale,
   type BotMember,
   type BotNotifications,

@@ -1,6 +1,7 @@
 // Moves a bot's chat to its next fallback agent when its current one hits a usage limit.
-import type { Bot, BotLastFallback } from '#shared/bot-types'
+import type { Bot, BotFallbackHold, BotLastFallback } from '#shared/bot-types'
 import { isBotAgent } from '#shared/bot-types'
+import { BOT_MAX_FALLBACK_HOLDS } from '#shared/bots/core/bot-record-schemas'
 import { remainingBotFallbackEntries } from '#shared/bots/bot-fallback-agents'
 import type { SharedFallbackAgentsSettings } from '#shared/bots/fallback/shared-fallback-agents'
 import type { AgentSessionRecord } from '#shared/agent-session/lifecycle/agent-session-record'
@@ -28,12 +29,21 @@ type PendingMove = {
   clientMessageId: string
 }
 
+function withFallbackHold(
+  holds: readonly BotFallbackHold[] | undefined,
+  hold: BotFallbackHold
+): BotFallbackHold[] {
+  const kept = (holds ?? []).filter((saved) => saved.sessionId !== hold.sessionId)
+  return [...kept, hold].slice(-BOT_MAX_FALLBACK_HOLDS)
+}
+
 export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
   const now = deps.now ?? Date.now
   // Keyed to the fallback send itself, so a late commit stays Orca's and no other switch claims it.
   const pending = new Map<string, PendingMove>()
   // The bot's agent when each chat moved: default-follow keeps off it until the owner changes it.
-  const moved = new Map<string, { botAgent: string; to: string }>()
+  // Also saved on the bot, so a restart keeps the chat where it moved.
+  const moved = new Map<string, BotFallbackHold>()
   const record = async (
     sessionId: string,
     bot: Bot,
@@ -54,8 +64,12 @@ export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
       ...(move.to.model ? { toModel: move.to.model } : {}),
       ...(move.to.effort ? { toEffort: move.to.effort } : {})
     }
-    moved.set(sessionId, { botAgent: bot.agent, to: move.to.agent })
-    await deps.bots.update(bot.id, { lastFallback })
+    const hold: BotFallbackHold = { sessionId, botAgent: bot.agent, to: move.to.agent }
+    moved.set(sessionId, hold)
+    await deps.bots.update(bot.id, (current) => ({
+      lastFallback,
+      fallbackHolds: withFallbackHold(current.fallbackHolds, hold)
+    }))
     return true
   }
   const fallback: UsageLimitProviderFallback = {
@@ -104,8 +118,13 @@ export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
   return {
     fallback,
     /** Whether a usage limit moved this chat off the bot's unchanged agent onto the one it runs. */
-    heldOnFallback(session: AgentSessionRecord, bot: Pick<Bot, 'agent'>): boolean {
-      const move = moved.get(session.sessionId)
+    heldOnFallback(
+      session: AgentSessionRecord,
+      bot: Pick<Bot, 'agent' | 'fallbackHolds'>
+    ): boolean {
+      const move =
+        moved.get(session.sessionId) ??
+        bot.fallbackHolds?.find((hold) => hold.sessionId === session.sessionId)
       return move !== undefined && move.botAgent === bot.agent && move.to === session.provider
     },
     /** The chat just switched agent: whether a usage limit caused it, which is then recorded on the

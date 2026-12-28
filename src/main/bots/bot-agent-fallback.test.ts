@@ -210,7 +210,8 @@ describe('bot agent fallback on a usage limit', () => {
     const agentFallback = createBotAgentFallback({
       botOfRecord: () => bot,
       bots: {
-        update: async (_id, patch) => {
+        update: async (_id, edit) => {
+          const patch = typeof edit === 'function' ? edit(bot) : edit
           updates.push(patch)
           return bot
         }
@@ -236,7 +237,8 @@ describe('bot agent fallback on a usage limit', () => {
             fromModel: 'opus',
             fromEffort: 'high',
             toModel: 'sonnet'
-          }
+          },
+          fallbackHolds: [{ sessionId: 'owner-home', botAgent: 'claude', to: 'claude' }]
         }
       ])
     )
@@ -258,7 +260,8 @@ describe('bot agent fallback on a usage limit', () => {
           at: 7,
           sessionId: 'owner-home',
           fromModel: 'opus'
-        }
+        },
+        fallbackHolds: [{ sessionId: 'owner-home', botAgent: 'claude', to: 'codex' }]
       }
     ])
   })
@@ -271,18 +274,30 @@ describe('bot agent fallback on a usage limit', () => {
     now += 60 * 60_000
     expect(await agentFallback.switched(homeRecord('codex'), 'claude', 'fallback-send')).toBe(true)
     expect(updates).toEqual([
-      { lastFallback: { from: 'claude', to: 'codex', at: now, sessionId: 'owner-home' } }
+      {
+        lastFallback: { from: 'claude', to: 'codex', at: now, sessionId: 'owner-home' },
+        fallbackHolds: [{ sessionId: 'owner-home', botAgent: 'claude', to: 'codex' }]
+      }
     ])
   })
 
-  it('keeps a room chat on its fallback agent until the owner changes the bot’s agent', async () => {
+  it('keeps a room chat on its fallback agent, across a restart, until the owner changes the bot’s agent', async () => {
     let bot = botOf()
-    const wiring = createBotProviderSwitchWiring({
-      botOfRecord: () => bot,
-      bots: { setHome: async () => bot, update: async () => bot },
-      getSettings: () => ({}),
-      groupMemberBotId: () => 'bot-1'
-    })
+    const wire = () =>
+      createBotProviderSwitchWiring({
+        botOfRecord: () => bot,
+        bots: {
+          setHome: async () => bot,
+          update: async (_id, edit) => {
+            const patch = typeof edit === 'function' ? edit(bot) : edit
+            bot = { ...bot, fallbackHolds: patch?.fallbackHolds ?? bot.fallbackHolds }
+            return bot
+          }
+        },
+        getSettings: () => ({}),
+        groupMemberBotId: () => 'bot-1'
+      })
+    const wiring = wire()
     const seat = (provider: 'claude' | 'codex') =>
       // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the resolver reads only these record fields.
       ({ sessionId: 'bot-group-member-room', provider }) as AgentSessionRecord
@@ -290,7 +305,12 @@ describe('bot agent fallback on a usage limit', () => {
     wiring.usageLimitProviderFallback.begin('bot-group-member-room', { agent: 'codex' }, 'move')
     await wiring.onProviderSwitched(seat('codex'), 'claude', undefined, undefined, 'move')
     expect(wiring.resolveDefaultTargetSelection(seat('codex'))).toBeUndefined()
+    const restarted = wire()
+    expect(restarted.resolveDefaultTargetSelection(seat('codex'))).toBeUndefined()
     bot = { ...bot, agent: 'gemini' }
     expect(wiring.resolveDefaultTargetSelection(seat('codex'))).toMatchObject({ agent: 'gemini' })
+    expect(restarted.resolveDefaultTargetSelection(seat('codex'))).toMatchObject({
+      agent: 'gemini'
+    })
   })
 })

@@ -50,9 +50,13 @@ export function addFallbackEntry(
 }
 
 /** Whether adding `agent` needs a typed model: every model it lists is used, but it runs others. */
-export function fallbackAddNeedsModel(list: readonly Entry[], agent: FallbackAgentId): boolean {
+export function fallbackAddNeedsModel(
+  list: readonly Entry[],
+  agent: FallbackAgentId,
+  hidden = 0
+): boolean {
   return (
-    list.length < FALLBACK_AGENTS_MAX &&
+    list.length + hidden < FALLBACK_AGENTS_MAX &&
     newEntryFor(list, agent) === null &&
     fallbackTakesUnlistedModels(agent)
   )
@@ -62,10 +66,14 @@ export function fallbackAddNeedsModel(list: readonly Entry[], agent: FallbackAge
 export function addFallbackEntryOnModel(
   list: readonly Entry[],
   agent: FallbackAgentId,
-  model: string
+  model: string,
+  hidden = 0
 ): Entry[] {
   const draft = [...list, { agent }]
-  if (list.length >= FALLBACK_AGENTS_MAX || fallbackCustomModelRefusal(draft, list.length, model)) {
+  if (
+    list.length + hidden >= FALLBACK_AGENTS_MAX ||
+    fallbackCustomModelRefusal(draft, list.length, model)
+  ) {
     return [...list]
   }
   return normalizeFallbackEntryList([...list, { agent, model: model.trim() }])
@@ -155,7 +163,7 @@ export function addableFallbackAgents(
   return list.length + hidden >= FALLBACK_AGENTS_MAX
     ? []
     : choices.filter(
-        (agent) => newEntryFor(list, agent) !== null || fallbackAddNeedsModel(list, agent)
+        (agent) => newEntryFor(list, agent) !== null || fallbackAddNeedsModel(list, agent, hidden)
       )
 }
 

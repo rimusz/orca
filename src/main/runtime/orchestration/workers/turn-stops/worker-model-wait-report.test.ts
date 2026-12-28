@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentJournalItemBody } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
+import type {
+  AgentJournalItemBody,
+  AgentJournalRenderItem
+} from '../../../../../shared/agent-session/journal/agent-session-journal-types'
 import type { AgentSessionFailureSentence } from '../../../../../shared/agent-session/failures/agent-session-failure-words'
 import { formatOrcaSessionAddress } from '../../../../../shared/agent-session/identity/orca-session-address'
 import { testOrcaSessionId } from '../../../../../shared/agent-session/identity/orca-session-address-test-fixture'
@@ -9,6 +12,7 @@ import '../../db/messages/mailbox-routing-page'
 import '../../db/dispatch-row-writer'
 import '../../db/attempt-outcome-projection'
 import { createRootDispatch } from '../../db/root-dispatch-test-fixture'
+import { setStructuredAgentSessionHost } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { ChatWorkerModelWait, type ChatModelWaitJournal } from './chat-worker-model-wait'
 import { modelWaitLastSeenLine } from './worker-model-wait-report'
 // Loaded up front: the code under test imports it lazily, and a cold load outlasts the wait.
@@ -47,6 +51,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+  setStructuredAgentSessionHost(null)
 })
 
 describe('the model-wait notice', () => {
@@ -208,6 +213,74 @@ describe('the model-wait notice', () => {
     expect(agentFallback).not.toHaveBeenCalled()
     const mail = db.runDeliveries.getUnreadRunMailbox(run.id, 100, ['escalation'])
     expect(mail.map((row) => JSON.parse(row.payload ?? '{}').modelWait)).toEqual(['waiting'])
+    watch.dispose()
+    db.close()
+  })
+
+  it('never moves a chat worker whose child agent’s tool was running when the journal reattached', async () => {
+    const db = new OrchestrationDb(':memory:')
+    const run = db.runs.createRun({
+      objective: 'ship',
+      coordinatorHandle: 'term_coordinator',
+      coordinatorPaneKey: 'tab_coordinator:11111111-1111-4111-8111-111111111111'
+    })
+    const taskId = db.tasks.createTask({ spec: 'work', runId: run.id }).id
+    createRootDispatch(db, taskId, formatOrcaSessionAddress(SESSION))
+    const turn: AgentJournalRenderItem = {
+      itemId: 'turn',
+      revision: 1,
+      sequence: 1,
+      observedAt: 0,
+      body: { kind: 'turn', turnId: 't1', state: 'running', startedAt: 0 },
+      turnScope: { kind: 'thread' }
+    }
+    const childTool: AgentJournalRenderItem = {
+      itemId: 'child-tool',
+      revision: 1,
+      sequence: 2,
+      observedAt: 0,
+      agentId: 'child-1',
+      body: { kind: 'tool-call', name: 'bash', state: 'running', input: {} },
+      turnScope: { kind: 'turn', turnItemId: 'child-turn' }
+    }
+    const journal = {
+      reads: {
+        runningTurn: async () => ({ item: turn }),
+        visitItems: async (
+          _options: unknown,
+          visit: (id: string, sequence: number, body: unknown, at: unknown, item: unknown) => void
+        ) => visit(childTool.itemId, childTool.sequence, childTool.body, undefined, childTool),
+        item: async () => undefined
+      }
+    }
+    let publish: (event: unknown) => void = () => {}
+    setStructuredAgentSessionHost(
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the journal watch reads only these host calls.
+      {
+        deps: {},
+        observeRetries: () => () => {},
+        observeConversationPublications: (
+          _id: string,
+          sink: { next: (event: unknown) => void }
+        ) => {
+          publish = sink.next
+          return () => {}
+        }
+      } as never
+    )
+    const agentFallback = vi.fn(() => true)
+    const watch = new ChatWorkerModelWait({
+      getDb: () => db,
+      notify: () => {},
+      isWaitingForMail: () => false,
+      agentFallback
+    })
+    watch.observe(SESSION, 'working')
+    publish({ kind: 'reset', journal })
+    await vi.advanceTimersByTimeAsync(30 * MINUTE)
+    expect(agentFallback).not.toHaveBeenCalled()
+    const mail = db.runDeliveries.getUnreadRunMailbox(run.id, 100, ['escalation'])
+    expect(mail.map((row) => JSON.parse(row.payload ?? '{}').modelWait)).toEqual(['tool-quiet'])
     watch.dispose()
     db.close()
   })

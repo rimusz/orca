@@ -145,7 +145,6 @@ export function botStructuredSessionWiring(
     platform: deps.platform ?? process.platform
   })
   const launchScans = new Map<string, LaunchScan>()
-  const offlineSkills = createOfflineSkillsNotes()
   const launchedTools = createSessionLaunchedToolsStore()
   const launchedBotIds = new BoundedMap<string, string>({ maxEntries: 2_000 })
   const botKey = (id: string) => {

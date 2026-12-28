@@ -43,7 +43,7 @@ export async function failNeverReady(
   why: string
 ): Promise<void> {
   const { runtime, db, dispatchId, terminalHandle } = start
-  const screen = await readWorkerStartScreen(runtime.parts.queries, terminalHandle)
+  const screen = await readWorkerStartScreen(runtime, terminalHandle)
   const worker = db.workerDispatches.getWorkerDispatch(dispatchId)
   if (worker?.state !== 'starting' || worker.stage !== WORKER_AWAITING_AGENT_STAGE) {
     return

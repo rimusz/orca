@@ -37,6 +37,7 @@ export function usageLimitContinueHostCalls(
   | 'canSwitchTo'
   | 'distroAsleep'
   | 'moveRefused'
+  | 'moveTaken'
 > {
   const { store, resolveWorkspacePath, logger } = context.deps
   return {
@@ -61,6 +62,16 @@ export function usageLimitContinueHostCalls(
           await host.conversation(id)
         ).journal.reads.submission(clientMessageId)
         return readAgentSessionFailureFact(submission?.rejection)?.kind === 'agentSwitchFailed'
+      } catch {
+        return false
+      }
+    },
+    moveTaken: async (id, clientMessageId) => {
+      try {
+        const submission = await (
+          await host.conversation(id)
+        ).journal.reads.submission(clientMessageId)
+        return submission?.dispatchState === 'accepted'
       } catch {
         return false
       }

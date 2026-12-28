@@ -12,6 +12,7 @@ import { parseRecordedWorkerLaunchOptions } from '../../../rpc/methods/orchestra
 import type { OrcaRuntimeService } from '../../../orca-runtime'
 import type { OrchestrationDb } from '../../db/orchestration-db'
 import type { DispatchContextRow, WorkerDispatchRow } from '../../db/orchestration-records'
+import { readWorkerPresence } from '../../db/worker-presence/worker-presence-store'
 import { WORKER_SETTLED_STATES } from '../../terminal-authority/release/worker-terminal-ownership'
 import type { WorkerTurnStop } from './worker-turn-stop-report'
 
@@ -19,6 +20,8 @@ import type { WorkerTurnStop } from './worker-turn-stop-report'
 export type WorkerAgentFallbackMove = {
   dispatch: DispatchContextRow
   stop: WorkerTurnStop
+  /** The worker's presence generation at the stop; a newer one means it resumed or moved on since. */
+  presenceGeneration: number | null
   trigger: WorkerFallbackTrigger
   fromAgent: string | null
   /** Entries to try in order; each one that starts keeps the rest as its own list. */
@@ -46,7 +49,8 @@ const RecordedFallback = lazyZodSchema(() =>
 export function planWorkerAgentFallback(
   db: OrchestrationDb,
   dispatch: DispatchContextRow,
-  stop: WorkerTurnStop
+  stop: WorkerTurnStop,
+  presenceGeneration: number | null = readWorkerPresence(db, dispatch.id)?.generation ?? null
 ): Omit<WorkerAgentFallbackMove, 'report' | 'deliver'> | null {
   const trigger = workerFallbackTrigger(stop)
   if (!trigger) {
@@ -79,6 +83,7 @@ export function planWorkerAgentFallback(
   return {
     dispatch,
     stop,
+    presenceGeneration,
     trigger,
     fromAgent,
     candidates: [decision.next, ...decision.remaining],
@@ -136,13 +141,15 @@ export class WorkerAgentFallbackHandoffs {
     dispatch: DispatchContextRow,
     stop: WorkerTurnStop,
     report: () => boolean,
-    stored: () => void = () => {}
+    stored: () => void = () => {},
+    /** The presence generation the stop is written under, when its row is not written yet. */
+    generation?: number
   ): boolean {
     const id = dispatch.id
     if (this.handoffs.has(id)) {
       return workerFallbackTrigger(stop) !== null
     }
-    const plan = planWorkerAgentFallback(db, dispatch, stop)
+    const plan = planWorkerAgentFallback(db, dispatch, stop, generation)
     if (!plan) {
       return false
     }

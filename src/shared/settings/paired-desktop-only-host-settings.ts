@@ -12,7 +12,9 @@ export const PAIRED_DESKTOP_ONLY_HOST_SETTING_KEYS: readonly HostOwnedSettingKey
   'orchestrationWorkerAutoReleaseEnabled',
   // Lets an agent allow a worker's permission prompt, so no agent, CLI, phone or browser may turn it on.
   'orchestrationCoordinatorApprovalsEnabled',
-  // They pick the agents and models every bot on the shared list moves its chats to.
+  // They pick the agents and models bots on the shared list and workers move to.
   'sharedFallbackAgents',
-  'sharedFallbackEntries'
+  'sharedFallbackEntries',
+  'sharedWorkerFallbackAgents',
+  'sharedWorkerFallbackEntries'
 ]

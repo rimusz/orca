@@ -131,6 +131,7 @@ describe('System Default Claude usage copied-login check perf contract (STA-2543
   let httpFetch: ReturnType<typeof vi.fn<() => Promise<Response>>>
 
   beforeEach(() => {
+    vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', '')
     vi.useFakeTimers()
     vi.setSystemTime(Date.parse('2026-12-09T12:00:00Z'))
     for (const key of PROXY_ENVIRONMENT_KEYS) {

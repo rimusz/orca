@@ -29,6 +29,7 @@ function writeSettings(path: string, env: Record<string, string>): void {
 }
 
 beforeEach(() => {
+  vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', '')
   for (const key of PROXY_ENVIRONMENT_KEYS) {
     vi.stubEnv(key, '')
   }
@@ -97,4 +98,15 @@ it('fails closed without calling the app-wide route when the settings proxy is d
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('does not read a stored login as signed out when an env OAuth token is in use', async () => {
+  vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'env-token')
+  const fetchSpy = vi.fn(async () => new Response('{}', { status: 401 }))
+  setMainHttpClient({ fetch: fetchSpy, proxySession: () => null })
+  const reading = await fetchActiveClaudeRateLimits({
+    authPreparation: { configDir, envPatch: {}, provenance: 'system' }
+  })
+  expect(reading.usageMetadata?.failureKind).toBe('missing-scope')
+  expect(fetchSpy).not.toHaveBeenCalled()
 })

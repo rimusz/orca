@@ -84,6 +84,14 @@ async function readActiveClaudeRateLimits(
     credentialSource: credentials.source,
     authProvenance: options?.authPreparation?.provenance ?? 'system'
   }
+  // Claude prefers the env token over any stored login, so a stale stored login must not read as signed out.
+  if (
+    metadata.authProvenance === 'system' &&
+    options?.authPreparation?.runtime !== 'wsl' &&
+    (await hasEnvOAuthToken())
+  ) {
+    return envTokenUsageResult(metadata)
+  }
   // System Default without login may be an API-key/non-Claude user, not a signed-out account.
   if (
     !credentials.token &&
@@ -93,16 +101,8 @@ async function readActiveClaudeRateLimits(
     metadata.authProvenance === 'system'
   ) {
     if (options?.authPreparation?.runtime !== 'wsl') {
-      const loginEnv = await resolveLoginShellEnvironment({ cachedOnly: true }).catch(() => null)
-      if (
-        loginEnv?.CLAUDE_CODE_OAUTH_TOKEN?.trim() ||
-        process.env.CLAUDE_CODE_OAUTH_TOKEN?.trim()
-      ) {
-        return makeClaudeUsageResult('error', 'Claude usage updates the next time Claude runs.', {
-          ...metadata,
-          failureKind: 'missing-scope',
-          attemptedSources: []
-        })
+      if (await hasEnvOAuthToken()) {
+        return envTokenUsageResult(metadata)
       }
       if (await claudeUsesNonSubscriptionAuth(options?.authPreparation?.configDir)) {
         return makeClaudeUsageResult('error', CLAUDE_NON_SUBSCRIPTION_USAGE_MESSAGE, {
@@ -194,6 +194,22 @@ async function readActiveClaudeRateLimits(
     ...(credentials.planType ? { planType: credentials.planType } : {}),
     usageMetadata: { ...usage.usageMetadata, ...metadata }
   }
+}
+
+async function hasEnvOAuthToken(): Promise<boolean> {
+  const loginEnv = await resolveLoginShellEnvironment({ cachedOnly: true }).catch(() => null)
+  return Boolean(
+    loginEnv?.CLAUDE_CODE_OAUTH_TOKEN?.trim() || process.env.CLAUDE_CODE_OAUTH_TOKEN?.trim()
+  )
+}
+
+// A setup-token style token has no usage scope; this is not a sign-out.
+function envTokenUsageResult(metadata: UsageRateLimitMetadata): ProviderRateLimits {
+  return makeClaudeUsageResult('error', 'Claude usage updates the next time Claude runs.', {
+    ...metadata,
+    failureKind: 'missing-scope',
+    attemptedSources: []
+  })
 }
 
 function usageErrorResult(

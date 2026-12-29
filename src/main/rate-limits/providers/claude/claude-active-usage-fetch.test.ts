@@ -134,3 +134,14 @@ it.each([12, 90, 100])('sends only the plain usage read on a refresh at %i%%', a
     service.stop()
   }
 })
+
+it('does not read a stored login as signed out when an env OAuth token is in use', async () => {
+  vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'env-token')
+  const fetchSpy = vi.fn(async () => new Response('{}', { status: 401 }))
+  setMainHttpClient({ fetch: fetchSpy, proxySession: () => null })
+  const reading = await fetchActiveClaudeRateLimits({
+    authPreparation: { configDir, envPatch: {}, provenance: 'system' }
+  })
+  expect(reading.usageMetadata?.failureKind).toBe('missing-scope')
+  expect(fetchSpy).not.toHaveBeenCalled()
+})

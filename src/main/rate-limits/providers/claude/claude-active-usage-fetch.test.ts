@@ -36,6 +36,7 @@ function writeSettings(path: string, env: Record<string, string>): void {
 }
 
 beforeEach(() => {
+  vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', '')
   for (const key of PROXY_ENVIRONMENT_KEYS) {
     vi.stubEnv(key, '')
   }

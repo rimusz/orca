@@ -279,7 +279,9 @@ function withUnknownFallbackEntries(
   entries: unknown,
   next: readonly FallbackAgentEntry<string>[]
 ): FallbackAgentEntry<string>[] {
-  const unknown = [...new Set([...unknownFallbackAgents(agents), ...unknownFallbackAgents(entries)])]
+  const unknown = [
+    ...new Set([...unknownFallbackAgents(agents), ...unknownFallbackAgents(entries)])
+  ]
   const kept = unknown.length
     ? readFallbackEntries(agents, entries, [...FALLBACK_AGENT_CHOICES, ...unknown]).filter(
         (entry) => !isKnownAgent(entry.agent)

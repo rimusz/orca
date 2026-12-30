@@ -100,7 +100,7 @@ export const BotLastFallbackSchema = lazyZodSchema(() =>
 export const BotFallbackHoldSchema = lazyZodSchema(() =>
   z.object({
     sessionId: z.string().min(1),
-    botAgent: z.enum(BOT_AGENTS),
+    botAgent: BotAgentSchema,
     to: z.enum(BOT_AGENTS)
   })
 )

@@ -13,6 +13,7 @@ import {
   type BotChatAutoArchive,
   type BotChatAutoArchiveView
 } from '#shared/bots/chat-tree/bot-chat-archive'
+import { installWindowVisibilityInterval } from '@/lib/window-activity/window-visibility-interval'
 import { createBotChatLocalPref } from './bot-chat-local-pref'
 import {
   normalizeWorkspaceSessionKeyToWorkspaceId,
@@ -60,23 +61,26 @@ export function setBotChatAutoArchiveSetting(value: BotChatAutoArchive): void {
 // One minute clock for every list, running only while something with auto-archive on reads it.
 const CLOCK_TICK_MS = 60_000
 let clockNow = 0
-let clockTimer: ReturnType<typeof setInterval> | null = null
+let stopClock: (() => void) | null = null
 const clockListeners = new Set<() => void>()
 
 function subscribeClock(listener: () => void): () => void {
   clockListeners.add(listener)
-  if (clockTimer === null) {
+  if (stopClock === null) {
     clockNow = Date.now()
-    clockTimer = setInterval(() => {
-      clockNow = Date.now()
-      clockListeners.forEach((each) => each())
-    }, CLOCK_TICK_MS)
+    stopClock = installWindowVisibilityInterval({
+      intervalMs: CLOCK_TICK_MS,
+      run: () => {
+        clockNow = Date.now()
+        clockListeners.forEach((each) => each())
+      }
+    })
   }
   return () => {
     clockListeners.delete(listener)
-    if (clockListeners.size === 0 && clockTimer !== null) {
-      clearInterval(clockTimer)
-      clockTimer = null
+    if (clockListeners.size === 0 && stopClock !== null) {
+      stopClock()
+      stopClock = null
     }
   }
 }

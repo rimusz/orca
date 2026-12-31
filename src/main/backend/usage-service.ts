@@ -27,7 +27,8 @@ const automationSchema = lazyZodSchema(() =>
     terminalSessionId: z.string().nullable(),
     providerSessionId: z.string().nullable().optional(),
     startedAt: z.number().nullable(),
-    completedAt: z.number().nullable()
+    completedAt: z.number().nullable(),
+    scanStartedAfter: z.number().nullable().optional()
   })
 )
 type Handler = (params: unknown) => unknown

@@ -193,6 +193,8 @@ export type AutomationUsageInput = {
   providerSessionId?: string | null
   startedAt: number | null
   completedAt: number | null
+  /** Only a scan started at or after this holds the run's last responses; `completedAt` when absent. */
+  scanStartedAfter?: number | null
 }
 export type AutomationUsageClient = {
   getAutomationRunUsage(input: AutomationUsageInput): Promise<AutomationRunUsage>

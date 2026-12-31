@@ -35,6 +35,7 @@ import {
   readOrchestrationDailyOutcomes
 } from '../telemetry/orchestration-outcomes-daily-read'
 import {
+  readRemoteAttachmentSharesTerminal,
   readWorkerDispatchesAwaitingUsage,
   readWorkerDispatchUsage
 } from '../../workers/usage/worker-dispatch-usage'
@@ -142,6 +143,8 @@ function runRead(
       return readWorkerDispatchesAwaitingUsage(connection, request.args)
     case 'workerDispatchUsage':
       return readWorkerDispatchUsage(connection, request.args)
+    case 'remoteAttachmentSharesTerminal':
+      return readRemoteAttachmentSharesTerminal(connection, request.args)
     case 'linkedWorkerReportsAndReasons':
       return {
         reports: batchDispatchReports(connection, request.args.reportDispatchIds),

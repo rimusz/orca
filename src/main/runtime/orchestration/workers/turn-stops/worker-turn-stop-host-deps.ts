@@ -1,4 +1,5 @@
 import { startUnrefTimeout } from '#shared/timers/unref-timeout'
+import { getStructuredAgentSessionHost } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
 import { backgroundWaitReportDeps } from './worker-background-wait-rows'
 import {
   ChatWorkerUsageLimitStalls,
@@ -17,12 +18,14 @@ export function hostWorkerTurnStopDeps(
   WorkerTurnStopReportDeps,
   | 'chatWaitsOnBackground'
   | 'chatRunsInTurnBackgroundCommand'
+  | 'chatSleepingUntil'
   | 'backgroundStopRequestedSince'
   | 'usageLimitStall'
   | 'agentFallback'
 > {
   return {
     ...backgroundWaitReportDeps(),
+    chatSleepingUntil: (id) => getStructuredAgentSessionHost()?.reads.sleepingUntil(id),
     usageLimitStall: usageLimitStallTimers(deps),
     agentFallback: (...args) => workerAgentFallbackHandOff(runtime)(...args)
   }

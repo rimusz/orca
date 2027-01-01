@@ -250,6 +250,8 @@ export class AutomationService {
     result: AutomationDispatchResult,
     onAccepted?: (run: AutomationRun) => void
   ): Promise<AutomationRun> {
+    // Before the commit, during which the run's chat may start its next turn.
+    const turnEndedAt = Date.now()
     const { run, committed } = await this.runs.commitRun(result, onAccepted)
     if (!committed) {
       return run
@@ -270,6 +272,7 @@ export class AutomationService {
       store: this.store,
       runs: this.runs,
       run,
+      turnEndedAt,
       claudeUsage: this.opts.claudeUsage ?? null,
       codexUsage: this.opts.codexUsage ?? null
     })

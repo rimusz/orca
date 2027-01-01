@@ -42,11 +42,13 @@ function resolveRunUsageSource(
 export async function collectAutomationRunUsage({
   automation,
   run,
+  turnEndedAt,
   claudeUsage,
   codexUsage
 }: {
   automation: Automation | undefined
   run: AutomationRun
+  turnEndedAt: number
   claudeUsage: AutomationUsageClient | null
   codexUsage: AutomationUsageClient | null
 }): Promise<AutomationRunUsage> {
@@ -93,7 +95,8 @@ export async function collectAutomationRunUsage({
       providerSessionId,
       startedAt: run.startedAt,
       completedAt: collectedAt,
-      chatSessionId
+      chatSessionId,
+      turnEndedAt
     },
     { claudeUsage, codexUsage }
   )
@@ -109,6 +112,7 @@ export async function writeAutomationRunUsage(input: {
   store: Store
   runs: AutomationRunWriter
   run: AutomationRun
+  turnEndedAt: number
   claudeUsage: AutomationUsageClient | null
   codexUsage: AutomationUsageClient | null
 }): Promise<AutomationRun> {
@@ -116,6 +120,7 @@ export async function writeAutomationRunUsage(input: {
   const usage = await collectAutomationRunUsage({
     automation: store.listAutomations().find((entry) => entry.id === run.automationId),
     run,
+    turnEndedAt: input.turnEndedAt,
     claudeUsage: input.claudeUsage,
     codexUsage: input.codexUsage
   })

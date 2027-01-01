@@ -324,6 +324,30 @@ it('follows a fallback move before another account', async () => {
   }
 })
 
+it('waits for the fallback move of a background wake turn that hit its limit', async () => {
+  const t = await setup(0, undefined, [{ agent: 'claude', model: 'sonnet' }])
+  try {
+    const moveOf = vi.spyOn(t.host.usageLimitContinue.fallback, 'moveOf')
+    // No account switch is pending, so only the move keeps the run open.
+    vi.spyOn(t.host.usageLimitContinue, 'awaitLimitSwitch').mockResolvedValue(null)
+    t.postponeMoves(true)
+    await t.turn(t.id, 'a', 'ok', NOW + 500)
+    await t.cutFollowUp('a', 'wake', NOW + 600)
+    const end = t.bot()
+    const settled = vi.fn()
+    void end.then(settled)
+    // It asks again for the move, so it did not end on the limit.
+    await vi.waitFor(() => expect(moveOf.mock.calls.length).toBeGreaterThan(1))
+    expect(settled).not.toHaveBeenCalled()
+    t.postponeMoves(false)
+    t.clock(NOW + 120_000)
+    await t.turn(await t.continued(2), 'b', 'ok', NOW + 121_000)
+    expect(await end).toMatchObject({ outcome: 'success', message: 'answer b' })
+  } finally {
+    await t.rig.dispose()
+  }
+})
+
 it('keeps waiting for the reset after its wait for a fallback move is over', async () => {
   const t = await setup(0, undefined, [{ agent: 'claude', model: 'sonnet' }])
   try {

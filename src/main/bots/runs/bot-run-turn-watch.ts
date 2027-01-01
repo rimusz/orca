@@ -56,6 +56,8 @@ export type BotTurnEnd = { followedLimit?: true } & (
   | {
       outcome: AgentJournalTurnOutcome
       turnItemId?: string
+      /** The run's own later turn that failed; only a fallback move is followed from it. */
+      wakeTurnItemId?: string
       shared?: boolean
       message: string
       error?: string
@@ -135,10 +137,14 @@ async function readRunTurn(
 > {
   /** A usage limit that moves the chat to a fallback agent hands the run's work on with it. */
   const withFallbackMove = async (end: BotTurnEnd | BackgroundWaitScope) => {
-    if (!('outcome' in end) || end.outcome !== 'failure' || end.turnItemId === undefined) {
+    const failedTurn =
+      'outcome' in end && end.outcome === 'failure'
+        ? (end.turnItemId ?? end.wakeTurnItemId)
+        : undefined
+    if (!('outcome' in end) || failedTurn === undefined) {
       return end
     }
-    const fallback = await runFallbackMove(host, send.sessionId, end.turnItemId)
+    const fallback = await runFallbackMove(host, send.sessionId, failedTurn)
     return fallback ? { fallback, end } : end
   }
   const liveWork = () => host.reads?.readBackgroundWork?.(send.sessionId)

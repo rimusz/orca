@@ -145,11 +145,24 @@ async function setup(
     })
     return rig.dispatch.mock.calls.at(-1)![0].clientMessageId
   }
+  /** The background work of `after` wakes a turn that the usage limit cuts. */
+  const cutFollowUp = async (after: string, name: string, at: number) => {
+    await appendUsageLimitedTurn(journal, {
+      fence: fence(),
+      name,
+      at,
+      originTurnItemId: agentJournalItemKey({ provider: 'orca', clientMessageId: after }),
+      resetsAt: NOW + 3_600_000
+    })
+    host.collaboratorsForTests().clientDelivery.publishJournal(SESSION, journal)
+    await host.collaboratorsForTests().clientDelivery.drainStatusWrites()
+  }
   return {
     rig,
     host,
     id,
     turn,
+    cutFollowUp,
     continued,
     home: () => homes[n],
     /** A postponed move is retried a minute later. */

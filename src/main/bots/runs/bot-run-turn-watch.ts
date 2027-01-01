@@ -358,6 +358,8 @@ function watchSession(host: BotTurnHost, options?: WatchOptions): BotTurnWatch {
       const followLimit = () => followed && createLimitFollower(followed, send.sessionId)
       let limit = followLimit()
       let followedLimit = false
+      /** A move in the making can be in the journal before its host names it, so its link is followed too. */
+      let awaitedWakeTurn: string | undefined
       let shared = false
       const stopLimit = followed?.usageLimitContinue.onDispositionChange((id) => {
         if (!id || id === send.sessionId) {
@@ -392,6 +394,10 @@ function watchSession(host: BotTurnHost, options?: WatchOptions): BotTurnWatch {
             limit = followLimit()
             continue
           }
+          const wakeTurn = end && 'outcome' in end ? end.wakeTurnItemId : undefined
+          if (move) {
+            awaitedWakeTurn = wakeTurn
+          }
           // The chat tries its fallback agents before another account, so the run does too.
           if (move && fallbackWait.due()) {
             // The recheck or the move wakes it.
@@ -402,7 +408,10 @@ function watchSession(host: BotTurnHost, options?: WatchOptions): BotTurnWatch {
             const next =
               limit && 'outcome' in end && end.outcome === 'failure'
                 ? await waitForPromiseWithSignal(
-                    limit.after(end.turnItemId, send.clientMessageId),
+                    limit.after(
+                      end.turnItemId ?? (wakeTurn === awaitedWakeTurn ? wakeTurn : undefined),
+                      send.clientMessageId
+                    ),
                     abort.signal
                   )
                 : null

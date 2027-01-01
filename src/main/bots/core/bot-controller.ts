@@ -243,6 +243,18 @@ export class BotController {
     )
   }
 
+  private readonly agentChangeCounts = new Map<string, number>()
+
+  /** Counts this run's changes of the bot's agent, so a change and its undo still show. */
+  agentChanges(botId: string): number {
+    return this.agentChangeCounts.get(botId) ?? 0
+  }
+
+  private noteAgentChanged(bot: Bot): void {
+    this.agentChangeCounts.set(bot.id, this.agentChanges(bot.id) + 1)
+    this.deps.botAgentChanged?.(bot)
+  }
+
   /** A function reads the bot as saved, inside the queue, so a concurrent edit is not lost. */
   update(botId: string, edit: BotEdit): Promise<Bot> {
     return this.serialize(async () => {
@@ -297,7 +309,7 @@ export class BotController {
       this.shareNames.saved(bot, next)
       this.deps.notifyBotsWritten(next.name !== bot.name)
       if (next.agent !== bot.agent) {
-        this.deps.botAgentChanged?.(next)
+        this.noteAgentChanged(next)
       }
       return next
     })
@@ -373,7 +385,7 @@ export class BotController {
       this.shareNames.saved(previous, next)
       this.deps.notifyBotsWritten(false)
       if (next.agent !== previous.agent) {
-        this.deps.botAgentChanged?.(next)
+        this.noteAgentChanged(next)
       }
       return next
     })

@@ -292,7 +292,7 @@ function limitedHandoff(ids: string[], target?: string) {
   }
   let notice: Notice = 'held'
   let ended = false
-  let refused = false
+  let [refused, moving] = [false, target === 'crash']
   const next = {
     itemId: 'next',
     body: {
@@ -302,6 +302,8 @@ function limitedHandoff(ids: string[], target?: string) {
     }
   }
   let changed: ((sessionId?: string) => void) | undefined
+  const limit = agentSessionFailureFact('usageLimitReached', { usageLimit: {} })
+  const fact = moving ? agentSessionFailureFact('providerExited') : limit
   const failure = {
     sessionId: OLD_HOME,
     kind: 'turn' as const,
@@ -333,10 +335,7 @@ function limitedHandoff(ids: string[], target?: string) {
           turnScope: { kind: 'turn' as const, turnItemId: 'a' },
           body: {
             kind: 'status' as const,
-            ...agentSessionFailureWords(
-              agentSessionFailureFact('usageLimitReached', { usageLimit: {} }),
-              { surface: 'row' }
-            )
+            ...agentSessionFailureWords(fact, { surface: 'row' })
           }
         }
       ]
@@ -392,15 +391,14 @@ function limitedHandoff(ids: string[], target?: string) {
           changed = undefined
         }
       },
+      fallback: { isMovingUnresponsive: () => moving },
       noticeAt: async () => {
         if (target?.startsWith('read error')) {
           throw new Error('unreadable')
         }
         return notice
       },
-      disposition: async () => {
-        return ended || notice === undefined ? 'ended' : 'pending'
-      }
+      disposition: async () => (ended || moving || notice === undefined ? 'ended' : 'pending')
     },
     journalReads: async (chat: string) => {
       if (chat === NEW_HOME) {
@@ -428,10 +426,12 @@ function limitedHandoff(ids: string[], target?: string) {
     },
     fail: async (value: Notice, id = 'a') => {
       notice = value
-      await settleBotRequestFailure(runtime, { ...failure, id })
+      const move = moving ? Promise.resolve('waiting' as const) : undefined
+      await settleBotRequestFailure(runtime, { ...failure, id }, move)
     },
     end: async (story: string) => {
       ended = true
+      moving = false
       refused = story === 'refused'
       notice = refused ? 'moved' : undefined
       if (story.includes('person')) {
@@ -518,6 +518,7 @@ it.each([
   'reset then person',
   'run',
   'refused',
+  'crash',
   'linked failure after restart',
   'overtaken',
   'unreadable',

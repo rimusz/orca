@@ -99,21 +99,26 @@ export class WorkerStopStore extends OrchestrationStore {
         }
         refuseStopWhileKeptOpen(this.orchestration, dispatchId)
         // A different runtime epoch may retry a stranded stop; this epoch must preserve its in-flight stopping verdict for the exit event.
-        if (!isWorkerStoppable(worker) && !isStopStrandedByAnotherRuntime(worker, runtimeEpoch)) {
+        // Only a usage cutoff's own unproven stop is tried again.
+        const retriesOwnStop =
+          worker.state === 'stop_unknown' && readPendingStopReason(worker.start_options) !== null
+        if (
+          !isWorkerStoppable(worker) &&
+          !retriesOwnStop &&
+          !isStopStrandedByAnotherRuntime(worker, runtimeEpoch)
+        ) {
           throw new OrchestrationError(
             'dispatch_inactive',
             `Dispatch ${dispatchId} cannot stop from ${worker.state}.`
           )
         }
-        const retriesOwnStop =
-          worker.state === 'stop_unknown' && readPendingStopReason(worker.start_options) !== null
         transitionLifecycleWithDb(this.db, {
           entity: 'worker',
           id: dispatchId,
           from: worker.state,
           to: 'stopping',
           projection: {
-            stage: 'stop_requested',
+            stage: retriesOwnStop && isStopTurnUnproven(worker) ? worker.stage : 'stop_requested',
             runtime_epoch: runtimeEpoch,
             // An earlier stop's reason never names this one, unless this one retries it.
             ...(retriesOwnStop ? {} : forgetPendingStopReason(worker.start_options)),

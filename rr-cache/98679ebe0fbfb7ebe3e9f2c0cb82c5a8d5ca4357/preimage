@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest'
+import type { AutomationDraft } from './AutomationEditorDialog'
+import { buildDraftPrecheck } from './automation-draft-model'
+
+const draftAtOpen: AutomationDraft = {
+  name: 'Nightly checks',
+  prompt: 'Run checks',
+  agentId: 'claude',
+  extraAgentArgs: '',
+  bot: null,
+  projectId: 'repo-1',
+  workspaceMode: 'existing',
+  workspaceId: '',
+  baseBranch: 'main',
+  precheckCommand: 'npm test',
+  precheckTimeoutSeconds: '60',
+  preset: 'weekdays',
+  time: '09:00',
+  dayOfWeek: '1',
+  customSchedule: '',
+  savedSchedule: null,
+  missedRunGraceMinutes: '720',
+  scheduleWarning: null
+}
+
+describe('buildDraftPrecheck', () => {
+  it('preserves a concurrently updated precheck command when only the timeout changed', () => {
+    const draft: AutomationDraft = { ...draftAtOpen, precheckTimeoutSeconds: '120' }
+    const current = { precheck: { command: 'npm run lint', timeoutSeconds: 60 } }
+
+    expect(buildDraftPrecheck(draft, draftAtOpen, current)).toEqual({
+      command: 'npm run lint',
+      timeoutSeconds: 120
+    })
+  })
+})
+<<<<<<<
+=======
+
+describe('botTargetPatch', () => {
+  const opened: AutomationBotTarget = { botId: 'bot', runsIn: 'new', resultsTo: 'chat' }
+  const agent: AutomationBotTarget = { ...opened, agentSetup: { agent: 'codex' } }
+
+  it('keeps a concurrent results change when selecting an agent', () => {
+    expect(botTargetPatch(opened, agent, { ...opened, resultsTo: 'none' })).toEqual({
+      bot: { botId: 'bot', runsIn: 'new', resultsTo: 'none', agentSetup: { agent: 'codex' } }
+    })
+  })
+
+  it('keeps a concurrent agent change when redirecting results', () => {
+    expect(botTargetPatch(opened, { ...opened, resultsTo: 'none' }, agent)).toEqual({
+      bot: { botId: 'bot', runsIn: 'new', resultsTo: 'none', agentSetup: { agent: 'codex' } }
+    })
+  })
+
+  it('saves the local target after a concurrent switch to another bot', () => {
+    const local = { ...opened, resultsTo: { channel: 'C0123ABCD' } }
+    expect(botTargetPatch(opened, local, { ...opened, botId: 'other' })).toEqual({ bot: local })
+  })
+
+  it('saves the local target when results move to a thread and the chat switched concurrently', () => {
+    const original: AutomationBotTarget = { ...opened, runsIn: 'chat', chat: { sessionId: 'a' } }
+    const current = { ...original, chat: { sessionId: 'b' } }
+    const local: AutomationBotTarget = { ...original, resultsTo: 'thread' }
+    expect(botTargetPatch(original, local, current)).toEqual({ bot: local })
+  })
+
+  it('clears the agent override without reverting a concurrent reaction change', () => {
+    expect(botTargetPatch(agent, opened, { ...agent, letBotReact: true })).toStrictEqual({
+      bot: { botId: 'bot', runsIn: 'new', resultsTo: 'chat', letBotReact: true }
+    })
+  })
+
+  it('saves turning the bot’s fallback agents on or off, and keeps a concurrent change of it', () => {
+    const on: AutomationBotTarget = { ...agent, useBotFallback: true }
+    expect(botTargetPatch(agent, on, agent)).toEqual({ bot: on })
+    expect(botTargetPatch(on, agent, on)).toStrictEqual({ bot: agent })
+    expect(botTargetPatch(agent, { ...agent, resultsTo: 'none' }, on)).toEqual({
+      bot: { ...on, resultsTo: 'none' }
+    })
+  })
+
+  it('saves the local agent over a different agent selected concurrently', () => {
+    expect(botTargetPatch(opened, agent, { ...opened, agentSetup: { agent: 'claude' } })).toEqual({
+      bot: agent
+    })
+  })
+
+  it('saves the local agent override over a concurrent switch to a saved chat', () => {
+    expect(
+      botTargetPatch(opened, agent, { ...opened, runsIn: 'chat', chat: { sessionId: 's' } })
+    ).toEqual({ bot: agent })
+  })
+})
+>>>>>>>

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { OrchestrationDb } from '../../../../../orchestration/db/orchestration-db'
+import { withoutBotLaunchChoicesOffHost } from './worker-bot-launch-defaults'
 import { withRetryWorkerLaunchDefaults } from './worker-retry-launch-defaults'
+import { resolveWorkerLaunchPreferences } from './launch/worker-launch-preferences'
 
 let db: OrchestrationDb
 beforeEach(() => {
@@ -11,7 +13,13 @@ afterEach(() => {
 })
 
 type LaunchPreferences = { model: string | null; effort: string | null }
-type RetryFlags = { agent?: string; model?: string; effort?: string }
+type RetryFlags = {
+  agent?: string
+  model?: string
+  effort?: string
+  modelFromBotChat?: true
+  effortFromBotChat?: true
+}
 
 const NOTHING_REQUESTED: LaunchPreferences = { model: null, effort: null }
 const OPUS_MAX: LaunchPreferences = { model: 'opus', effort: 'max' }
@@ -19,7 +27,8 @@ const OPUS_MAX: LaunchPreferences = { model: 'opus', effort: 'max' }
 function startChatWorker(
   requested: LaunchPreferences,
   effective: LaunchPreferences,
-  followUpOf?: string
+  followUpOf?: string,
+  recorded: object = {}
 ) {
   const task = db.tasks.createTask({ runId: 'run_legacy_local', spec: 'Continue the work' })
   return db.workerStarts.createStartingWorkerDispatch({
@@ -29,6 +38,7 @@ function startChatWorker(
     followUpOf,
     startOptions: {
       agent: 'claude',
+      ...recorded,
       launch: {
         requested: { agent: 'claude', ...requested },
         effective: { agent: 'claude', ...effective }
@@ -63,6 +73,24 @@ describe('withRetryWorkerLaunchDefaults', () => {
       effort: 'max',
       inheritedLaunchPreferences: true
     })
+  })
+
+  it("drops a bot chat's model and effort together when its worker is retried on another host", async () => {
+    const opusHigh = { model: 'opus', effort: 'high' }
+    const params = await retryDefaults(
+      startChatWorker(opusHigh, opusHigh, undefined, {
+        modelFromBotChat: true,
+        effortFromBotChat: true
+      })
+    )
+    const launch = await withoutBotLaunchChoicesOffHost({
+      workers: { startsOrchestrationAgentOnNativeHost: async () => false },
+      params,
+      agent: 'claude',
+      launch: resolveWorkerLaunchPreferences({ agent: 'claude', ...opusHigh }),
+      target: {}
+    })
+    expect(launch.preferences).toBeUndefined()
   })
 
   it('never pins the defaults a first Dispatch started with', async () => {

@@ -1,5 +1,9 @@
 // Orca stopping a worker to start its Task on another agent, and anyone else stopping it meanwhile.
 import type { OrcaRuntimeService } from '../../../../../orca-runtime'
+import type { OrchestrationDb } from '../../../../../orchestration/db/orchestration-db'
+
+const CANCEL_SAVE_TRIES = 30
+const CANCEL_SAVE_RETRY_MS = 1_000
 
 type Replacement = { cancelled: boolean }
 type Replacements = {
@@ -44,8 +48,28 @@ export function watchReplacedWorkerStops(
 /** Someone asked for this worker to stop, so nothing may start in its place. */
 export function cancelWorkerReplacement(runtime: OrcaRuntimeService, dispatchId: string): void {
   const all = replacements.get(runtime)
-  for (const replacement of all?.open.get(dispatchId) ?? []) {
+  const open = all?.open.get(dispatchId)
+  if (!open?.size) {
+    return
+  }
+  for (const replacement of open) {
     replacement.cancelled = true
-    all?.cancelled.add(dispatchId)
+  }
+  all?.cancelled.add(dispatchId)
+  saveCancelled(runtime.parts.orchestration.getOrchestrationDb(), dispatchId, CANCEL_SAVE_TRIES)
+}
+
+/** A restart before the move ends must not report a stop someone asked for as a failed move. */
+function saveCancelled(db: OrchestrationDb, dispatchId: string, tries: number): void {
+  if (db.isClosed) {
+    return
+  }
+  try {
+    db.fallbackResults.update(dispatchId, { cancelled: true })
+  } catch (error) {
+    console.warn('[orchestration] could not save a cancelled worker move', dispatchId, error)
+    if (tries > 1) {
+      setTimeout(() => saveCancelled(db, dispatchId, tries - 1), CANCEL_SAVE_RETRY_MS).unref?.()
+    }
   }
 }

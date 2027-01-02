@@ -246,7 +246,11 @@ export function sendWorkerReport(
       db,
       target.dispatch,
       stop,
-      () => sendWorkerReport(db, target, stop, id, { ...deps, agentFallback: undefined }),
+      () =>
+        sendWorkerReport(db, target, stop, id, { ...deps, agentFallback: undefined }, () => {
+          stored()
+          db.fallbackResults.clear(dispatchId)
+        }),
       stored,
       presence
     )

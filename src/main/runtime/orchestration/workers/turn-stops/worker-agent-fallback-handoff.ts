@@ -1,5 +1,3 @@
-import { z } from 'zod'
-import { lazyZodSchema } from '#shared/schema/lazy-zod-schema'
 import {
   decideWorkerAgentFallback,
   readWorkerFallbackEntries,
@@ -14,6 +12,11 @@ import type { OrcaRuntimeService } from '../../../orca-runtime'
 import type { OrchestrationDb } from '../../db/orchestration-db'
 import type { DispatchContextRow, WorkerDispatchRow } from '../../db/orchestration-records'
 import { WORKER_SETTLED_STATES } from '../../terminal-authority/release/worker-terminal-ownership'
+import { readRecordedFallback } from './recorded-worker-fallback'
+import {
+  fallbackOutcomeAfterRestart,
+  writeWorkerFallbackResult
+} from './worker-agent-fallback-result'
 import type { WorkerStopPresence, WorkerTurnStop } from './worker-turn-stop-report'
 
 /** A worker Orca moves on: the agents to try in order, and the usual report should none start. */
@@ -36,18 +39,9 @@ export type WorkerAgentFallbackMove = {
   report: () => boolean
   /** Writes the move's own outcome mail, true once it exists; one that cannot be written now is retried. */
   deliver: (write: () => boolean) => boolean
+  /** Whether a reset dropped this move's mail, so nothing of it may be saved as owed. */
+  released?: () => boolean
 }
-
-const RecordedFallback = lazyZodSchema(() =>
-  z.looseObject({
-    terminal: z.string().nullish(),
-    fallbackAgents: z.array(z.string()).nullish(),
-    fallbackEntries: z.array(z.unknown()).nullish(),
-    agentFallback: z
-      .looseObject({ ran: z.array(z.string()), fromDispatchId: z.string().nullish() })
-      .nullish()
-  })
-)
 
 /** The move a stop calls for, or null when it stays with the usual report. */
 export function planWorkerAgentFallback(
@@ -55,7 +49,7 @@ export function planWorkerAgentFallback(
   dispatch: DispatchContextRow,
   stop: WorkerTurnStop,
   presence?: WorkerStopPresence
-): Omit<WorkerAgentFallbackMove, 'report' | 'deliver'> | null {
+): Omit<WorkerAgentFallbackMove, 'report' | 'deliver' | 'released'> | null {
   const trigger = workerFallbackTrigger(stop)
   if (!trigger) {
     return null
@@ -120,15 +114,6 @@ function endedOnItsOwn(
   )
 }
 
-function readRecordedFallback(raw: string): z.infer<typeof RecordedFallback> | undefined {
-  try {
-    const parsed = RecordedFallback.safeParse(JSON.parse(raw))
-    return parsed.success ? parsed.data : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /** Mail the move owes retries this often while it cannot be written, then slower until it is. */
 const REPORT_RETRY_MS = 30_000
 const REPORT_RETRIES = 20
@@ -145,7 +130,9 @@ type HandedStop = {
 
 type Handoff = {
   running: boolean
-  first: HandedStop
+  first: Omit<HandedStop, 'dispatch'> & { dispatch: Pick<DispatchContextRow, 'id'> }
+  /** What an earlier run's move came to is not read yet, so any stop seen meanwhile is kept. */
+  undecided?: boolean
   /** A newer stop of the same worker, answered once this hand-off ends. */
   later?: HandedStop
   /** The move ended in the usual report, so the worker was not replaced. */
@@ -155,7 +142,7 @@ type Handoff = {
   retry?: ReturnType<typeof setTimeout>
 }
 
-const sameStop = (a: HandedStop, b: HandedStop): boolean =>
+const sameStop = (a: Handoff['first'], b: HandedStop): boolean =>
   a.stop.reason === b.stop.reason &&
   a.stop.hungStretch === b.stop.hungStretch &&
   a.presence?.generation === b.presence?.generation
@@ -194,7 +181,7 @@ export class WorkerAgentFallbackHandoffs {
       if (workerFallbackTrigger(stop) === null) {
         return false
       }
-      if (!sameStop(open.first, handed)) {
+      if (open.undecided || !sameStop(open.first, handed)) {
         open.later = handed
       }
       return true
@@ -218,7 +205,12 @@ export class WorkerAgentFallbackHandoffs {
     }
     // After the report's transaction: the move stops this worker and starts another.
     setImmediate(() => {
-      this.move({ ...plan, report: reportStop, deliver: deliverOnce })
+      this.move({
+        ...plan,
+        report: reportStop,
+        deliver: deliverOnce,
+        released: () => entry.released === true
+      })
         .catch((error: unknown) => {
           console.warn('[orchestration] moving a worker to its fallback agent failed', id, error)
           // The coordinator must still hear of the stop.
@@ -244,6 +236,7 @@ export class WorkerAgentFallbackHandoffs {
         const sent = write()
         if (sent) {
           entry.first.stored()
+          entry.first.db.fallbackResults.clear(id)
         }
         return sent
       } catch (error) {
@@ -322,6 +315,38 @@ export class WorkerAgentFallbackHandoffs {
     this.settle(owed)
   }
 
+  /** Sends what moves of an earlier run still owe their creators. Runs before this start's pass over
+   *  stopped workers, so that pass reports no stop a result covers. */
+  sendOwedResults(db: OrchestrationDb, notify: (handle: string, type: string) => void): void {
+    for (const { dispatchId, result } of db.fallbackResults.list()) {
+      if (this.handoffs.has(dispatchId)) {
+        continue
+      }
+      const stop: WorkerTurnStop = { from: result.from, reason: 'exited', lastOutput: undefined }
+      const owed: Handoff = {
+        running: false,
+        undecided: true,
+        first: { db, dispatch: { id: dispatchId }, stop, report: () => false, stored: () => {} }
+      }
+      const decide = (): (() => boolean) => {
+        const dispatch = db.dispatches.getDispatchContextById(dispatchId)
+        const outcome = dispatch && fallbackOutcomeAfterRestart(db, dispatch, result)
+        owed.undecided = false
+        if (!dispatch || !outcome) {
+          // Nothing is owed, so a stop kept meanwhile gets its usual report.
+          owed.reported = true
+          return () => true
+        }
+        return () => writeWorkerFallbackResult(db, dispatch, { ...result, outcome }, notify)
+      }
+      this.handoffs.set(dispatchId, owed)
+      let mail: (() => boolean) | undefined
+      // Rows that cannot be read now are read again, so no stop this result covers is reported meanwhile.
+      this.delivery(owed)(() => (mail ??= decide())())
+      this.settle(owed)
+    }
+  }
+
   /** A reset removed the mailbox owed mail would land in: none is owed any more. */
   releaseOwedMail(): void {
     for (const [id, entry] of this.handoffs) {
@@ -353,10 +378,8 @@ const runtimeHandoffs = new WeakMap<
   { handoffs: WorkerAgentFallbackHandoffs; handOff: WorkerAgentFallbackHandOff }
 >()
 
-/** This runtime's hand-off; the move, which starts workers, loads on first use. */
-export function workerAgentFallbackHandOff(
-  runtime: OrcaRuntimeService
-): WorkerAgentFallbackHandOff {
+/** This runtime's hand-offs; the move, which starts workers, loads on first use. */
+function runtimeHandoffsOf(runtime: OrcaRuntimeService) {
   let entry = runtimeHandoffs.get(runtime)
   if (!entry) {
     const handoffs = new WorkerAgentFallbackHandoffs(
@@ -370,7 +393,27 @@ export function workerAgentFallbackHandOff(
     entry = { handoffs, handOff: handoffs.handOff.bind(handoffs) }
     runtimeHandoffs.set(runtime, entry)
   }
-  return entry.handOff
+  return entry
+}
+
+export function workerAgentFallbackHandOff(
+  runtime: OrcaRuntimeService
+): WorkerAgentFallbackHandOff {
+  return runtimeHandoffsOf(runtime).handOff
+}
+
+/** Sends the results an earlier run's moves still owe; see `sendOwedResults`. */
+export function sendOwedWorkerFallbackResults(
+  runtime: OrcaRuntimeService,
+  db: OrchestrationDb,
+  notify: (handle: string, type: string) => void
+): void {
+  try {
+    runtimeHandoffsOf(runtime).handoffs.sendOwedResults(db, notify)
+  } catch (error) {
+    // The pass over stopped workers still runs; the rows wait for the next start.
+    console.warn('[orchestration] could not read owed fallback results', error)
+  }
 }
 
 /** Drops the mail this runtime's moves still owe, after a reset removed its mailbox. */

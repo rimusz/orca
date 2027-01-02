@@ -267,7 +267,7 @@ export class UsageLimitProviderFallbackRunner {
   private readonly switchRechecks = new Map<string, number>()
   /** Calls still deciding a chat's move, so nothing reads it as ended meanwhile. */
   private readonly moving = new Set<{ id: string }>()
-  /** Turns whose usage-limit move is being sent. */
+  /** Turns that end, or ended, in a way whose move is still to be decided. */
   private readonly expected = new Set<{ id: string; turnItemId: string }>()
   private readonly moves = new UsageLimitFallbackMoves()
   /** Chats told that a limit's move is due, so its end is told too. */
@@ -341,6 +341,18 @@ export class UsageLimitProviderFallbackRunner {
   /** Whether a failed or hung chat's move is being decided, or is to be tried again. */
   isMovingUnresponsive(id: string): boolean {
     return this.unresponsiveRetries.has(id) || [...this.moving].some((call) => call.id === id)
+  }
+
+  /** Marks the turn's move as due before its end is saved, so a run on that turn waits for the
+   *  decision. Returns how to end the mark once the move was made or ruled out. */
+  expectMove(id: string, turnItemId: string): () => void {
+    const mark = { id, turnItemId }
+    this.expected.add(mark)
+    return () => {
+      if (this.expected.delete(mark)) {
+        this.moveEnded(id)
+      }
+    }
   }
 
   /** Whether the turn's move is being decided or sent, or is to be tried again. */
@@ -449,7 +461,7 @@ export class UsageLimitProviderFallbackRunner {
     return !!record && nextFallbackEntry(this.deps, record) !== undefined
   }
 
-  /** Whether the limit or failure that ended `turnItemId` moved the chat on, or still may. */
+  /** Whether the limit, failure or hang that ended `turnItemId` moved the chat on, or still may. */
   async moveOf(id: string, turnItemId: string): Promise<UsageLimitFallbackMoveOf> {
     const { deps, cold, moves, activeCut, attempts } = this
     // Read on both sides: a move made while this reads may be missed by it, so it asks again.

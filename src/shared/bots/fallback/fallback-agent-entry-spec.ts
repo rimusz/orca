@@ -23,8 +23,9 @@ export function parseFallbackEntrySpec<A extends string>(
   allowed: readonly A[]
 ): FallbackAgentEntry<A> | { error: string; unknownAgent?: string } {
   const colon = word.indexOf(':')
-  const name = (colon === -1 ? word : word.slice(0, colon)).trim().toLowerCase()
-  const agent = allowed.find((entry) => entry === name)
+  const raw = (colon === -1 ? word : word.slice(0, colon)).trim()
+  const name = raw.toLowerCase()
+  const agent = allowed.find((entry) => entry === raw) ?? allowed.find((entry) => entry === name)
   if (agent === undefined) {
     return { error: `Unknown agent "${name}".`, unknownAgent: name }
   }
@@ -56,14 +57,18 @@ const ENTRY_WORD = /(?:\\[\\,\s]|[^\s,])+/g
 const escapeModel = (model: string): string => model.replace(/[\\,\s]/g, '\\$&')
 const unescapeWord = (word: string): string => word.replace(/\\([\\,\s])/g, '$1')
 
+/** The entry words of a comma- or space-separated list, with escaped separators read back. */
+export const splitFallbackEntryWords = (raw: string): string[] =>
+  (raw.match(ENTRY_WORD) ?? []).map(unescapeWord)
+
 /** An ordered, comma- or space-separated list of entries: no repeats, at most five. */
 export function parseFallbackEntryList<A extends string>(
   raw: string,
   allowed: readonly A[]
 ): ParsedFallbackEntries<A> {
   const entries: FallbackAgentEntry<A>[] = []
-  for (const word of raw.match(ENTRY_WORD) ?? []) {
-    const entry = parseFallbackEntrySpec(unescapeWord(word), allowed)
+  for (const word of splitFallbackEntryWords(raw)) {
+    const entry = parseFallbackEntrySpec(word, allowed)
     if ('error' in entry) {
       return entry
     }

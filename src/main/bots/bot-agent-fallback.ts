@@ -1,4 +1,4 @@
-// Moves a bot's chat to its next fallback agent when its current one hits a usage limit.
+// Moves a bot's chat to its next fallback agent when its current one hits a usage limit or stops answering.
 import type { Bot, BotLastFallback } from '#shared/bot-types'
 import type { BotFallbackHold } from '#shared/bots/core/bot-record-schemas'
 import { isBuiltInBotAgent } from '#shared/bots/core/bot-agents'
@@ -14,12 +14,17 @@ import type {
 import type { BotController } from './core/bot-controller'
 import type { BotLookAroundStore } from './look-around/bot-look-around-store'
 import { botEffectiveLaunchOptions } from './chats/bot-start-options'
+import type { UsageLimitFallbackOutcome } from '../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback'
+import type { StructuredAgentSessionRequestFailure } from '../native-chat/agent-session-wire/observations/structured-agent-session-request-failures'
+import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 
 export type BotAgentFallbackDeps = {
   botOfRecord: (record: AgentSessionRecord) => Bot | null
   bots: Pick<BotController, 'update' | 'agentChanges'>
   /** Look around and Tidy-up chats never move: they run on the agent they were started on. */
   lookAround?: Pick<BotLookAroundStore, 'botOfLook' | 'botOfTidyUp'>
+  /** A chat started as a worker follows the worker list, never its bot's. */
+  isWorker?: (sessionId: string) => boolean
   /** The host's settings, for the shared list a bot in `shared` mode follows. */
   getSettings?: () => SharedFallbackAgentsSettings & Parameters<typeof botEffectiveLaunchOptions>[0]
   /** Whether a chat was deleted for good, so its hold can go; absent, none counts as deleted. */
@@ -138,6 +143,7 @@ export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
       const bot = deps.botOfRecord(session)
       return !bot ||
         bot.paused ||
+        deps.isWorker?.(session.sessionId) ||
         deps.lookAround?.botOfLook(session.sessionId) ||
         deps.lookAround?.botOfTidyUp(session.sessionId)
         ? []
@@ -194,4 +200,36 @@ export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
       return record(session.sessionId, bot, move, previousProvider)
     }
   }
+}
+
+/** A bot chat's turn failed, or its send was refused before any turn: when its agent could not start,
+ *  ended mid-turn or lost its provider, the chat moves on as a usage limit moves it. Any other failure,
+ *  or a chat with no list, stays put. Resolves to what became of the move. */
+export function moveBotChatOffUnresponsiveAgent(
+  failure: Pick<
+    StructuredAgentSessionRequestFailure,
+    'sessionId' | 'kind' | 'clientMessageId' | 'death'
+  >,
+  host: Pick<StructuredAgentSessionHost, 'usageLimitContinue' | 'serialize'> | null
+): Promise<UsageLimitFallbackOutcome> {
+  // A refused send is read by its message id; `id` is already its journal item key.
+  const refusedSend = failure.kind === 'refused-send' ? failure.clientMessageId : undefined
+  if (!host || (failure.kind === 'refused-send' && !refusedSend)) {
+    return Promise.resolve('none')
+  }
+  // A crash is reported before its exit cleanup saves the interrupted turn the cut reads.
+  const exitSaved = failure.death
+    ? host.serialize(failure.sessionId, async () => {})
+    : Promise.resolve()
+  return exitSaved
+    .then(() =>
+      host.usageLimitContinue.fallback.moveUnresponsive(
+        failure.sessionId,
+        refusedSend ? { refusedSend } : undefined
+      )
+    )
+    .catch((error: unknown) => {
+      console.warn('[bots] could not move a chat to its fallback agent', error)
+      return 'none'
+    })
 }

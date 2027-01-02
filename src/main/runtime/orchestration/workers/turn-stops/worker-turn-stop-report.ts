@@ -60,6 +60,16 @@ export type WorkerTurnStop = {
   warning?: string
   /** An exited chat: mail starts it again, keeping its history. */
   restartsOnMail?: true
+  /** For `exited`: the worker was working when its agent ended. */
+  midTurn?: true
+  /** For `never-ready`: no screen only a person answers was up when time ran out. */
+  agentUnresponsive?: true
+  /** For `start-failed`: the typed failure that kept the agent from starting. */
+  startFailureKind?: string
+  /** The turn made no progress, with no tool running, past the model-wait limit; it still runs. */
+  hung?: true
+  /** The silent stretch of a `hung` stop: another stretch is another stop. */
+  hungStretch?: string
   /** What the worker left behind, such as the workspace of a start that failed. */
   leftover?: string
   /** A start that never got a terminal has no output to read. */
@@ -343,8 +353,19 @@ export function failedLeadTurnFence(since: number): string {
   return `${FAILED_LEAD_FENCE_PREFIX}${since}`
 }
 
+const APPROVAL_FENCE_MARK = ':approval:'
+
 export function isFailedLeadTurnFence(fence: string | null): fence is string {
   return fence?.startsWith(FAILED_LEAD_FENCE_PREFIX) === true
+}
+
+/** The fence of a rest on a tool approval, which leaves its turn unfinished. */
+export function approvalRestFence(rest: string, approvalId: string): string {
+  return `${rest}${APPROVAL_FENCE_MARK}${approvalId}`
+}
+
+export function isApprovalRestFence(fence: string | null): boolean {
+  return fence?.includes(APPROVAL_FENCE_MARK) === true
 }
 
 /** A stable message id: writing the same report twice is a no-op. */

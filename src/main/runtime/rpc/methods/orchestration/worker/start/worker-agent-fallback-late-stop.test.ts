@@ -87,6 +87,38 @@ describe('a stop that arrives while a worker moves to a fallback agent', () => {
     }
   )
 
+  it('starts no further agent when the replacement of a worker someone stopped fails to start', async () => {
+    const fixture = createWorkerReleaseFixture()
+    db = fixture.db
+    workerHandles(fixture)
+    const first = await startWithFallback(fixture, { fallbackAgents: ['claude', 'gemini'] })
+    const dispatch = fixture.db.dispatches.getDispatchContextById(first.dispatchId)!
+    const plan = planWorkerAgentFallback(fixture.db, dispatch, limitedStop())!
+    vi.mocked(fixture.runtime.parts.input.waitForTerminal).mockImplementationOnce(
+      async (handle) => {
+        await stopWorkerAndHelpers(fixture.runtime, first.dispatchId, undefined)
+        return { handle, condition: 'tui-idle', satisfied: false, status: 'exited', exitCode: 1 }
+      }
+    )
+    await moveWorkerToFallbackAgent(fixture.runtime, {
+      ...plan,
+      report: () => true,
+      deliver: (write) => write()
+    })
+    const latest = () => fixture.db.dispatches.getDispatchContext(first.taskId)!.id
+    const replacement = latest()
+    expect(replacement).not.toBe(first.dispatchId)
+    // The failed replacement's own move ends in its usual report.
+    await vi.waitFor(() =>
+      expect(
+        fixture.db.db
+          .prepare(`SELECT id FROM messages WHERE payload LIKE '%"dispatchId":"' || ? || '"%'`)
+          .all(replacement)
+      ).toHaveLength(1)
+    )
+    expect(latest()).toBe(replacement)
+  })
+
   it('answers a newer stop later when its Dispatch cannot be read as the retry settles', async () => {
     const fixture = createWorkerReleaseFixture()
     db = fixture.db
@@ -119,5 +151,67 @@ describe('a stop that arrives while a worker moves to a fallback agent', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('answers a later silent stretch once the report of the first one is written', async () => {
+    const fixture = createWorkerReleaseFixture()
+    db = fixture.db
+    workerHandles(fixture)
+    const first = await startWithFallback(fixture, { fallbackAgents: ['claude'] })
+    const dispatch = fixture.db.dispatches.getDispatchContextById(first.dispatchId)!
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const handoffs = new WorkerAgentFallbackHandoffs(async (move) => {
+        move.report()
+      })
+      const silent = (hungStretch: string): WorkerTurnStop => ({
+        from: 'term_worker_1',
+        reason: 'errored',
+        lastOutput: undefined,
+        hung: true,
+        hungStretch
+      })
+      const firstReport = vi.fn().mockReturnValueOnce(false).mockReturnValue(true)
+      const [again, later] = [vi.fn(() => true), vi.fn(() => true)]
+      handoffs.handOff(fixture.db, dispatch, silent('one'), firstReport)
+      await vi.waitFor(() => expect(firstReport).toHaveBeenCalledTimes(1))
+      handoffs.handOff(fixture.db, dispatch, silent('two'), later)
+      handoffs.handOff(fixture.db, dispatch, silent('one'), again)
+      await vi.advanceTimersByTimeAsync(30_000)
+      await vi.waitFor(() => expect(later).toHaveBeenCalledTimes(1))
+      expect(again).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('answers a stop seen after a reset dropped the mail of the move, and none from before it', async () => {
+    const fixture = createWorkerReleaseFixture()
+    db = fixture.db
+    workerHandles(fixture)
+    const first = await startWithFallback(fixture, { fallbackAgents: ['claude'] })
+    const dispatch = fixture.db.dispatches.getDispatchContextById(first.dispatchId)!
+    const moving = Promise.withResolvers<void>()
+    const handoffs = new WorkerAgentFallbackHandoffs(async (move) => {
+      await moving.promise
+      fixture.db.workerStops.beginWorkerStop(first.dispatchId, 'epoch')
+      move.report()
+    })
+    const [reported, before, after] = [vi.fn(() => true), vi.fn(() => true), vi.fn(() => true)]
+    const settledBefore = vi.fn()
+    const stopAgain = (generation: number, report: () => boolean, stored?: () => void) =>
+      handoffs.handOff(fixture.db, dispatch, limitedStop(), report, stored, {
+        generation,
+        current: () => generation
+      })
+    handoffs.handOff(fixture.db, dispatch, limitedStop(), reported)
+    stopAgain(2, before, settledBefore)
+    handoffs.releaseOwedMail()
+    expect(settledBefore).toHaveBeenCalledTimes(1)
+    expect(stopAgain(3, after)).toBe(true)
+    moving.resolve()
+    await vi.waitFor(() => expect(after).toHaveBeenCalledTimes(1))
+    expect(reported).not.toHaveBeenCalled()
+    expect(before).not.toHaveBeenCalled()
   })
 })

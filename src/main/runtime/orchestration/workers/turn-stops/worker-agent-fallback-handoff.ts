@@ -3,14 +3,16 @@ import { lazyZodSchema } from '#shared/schema/lazy-zod-schema'
 import {
   decideWorkerAgentFallback,
   readWorkerFallbackEntries,
+  workerFallbackAfterEnd,
   workerFallbackTrigger,
   type WorkerFallbackEntry,
   type WorkerFallbackTrigger
 } from '#shared/orchestration/workers/worker-agent-fallback'
+import { watchReplacedWorkerStops } from '../../../rpc/methods/orchestration/worker/stop/replaced-worker-stop-watch'
 import { parseRecordedWorkerLaunchOptions } from '../../../rpc/methods/orchestration/worker/start/launch/recorded-worker-launch-options'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
 import type { OrchestrationDb } from '../../db/orchestration-db'
-import type { DispatchContextRow } from '../../db/orchestration-records'
+import type { DispatchContextRow, WorkerDispatchRow } from '../../db/orchestration-records'
 import { WORKER_SETTLED_STATES } from '../../terminal-authority/release/worker-terminal-ownership'
 import type { WorkerStopPresence, WorkerTurnStop } from './worker-turn-stop-report'
 
@@ -22,10 +24,14 @@ export type WorkerAgentFallbackMove = {
   presence?: WorkerStopPresence
   trigger: WorkerFallbackTrigger
   fromAgent: string | null
+  /** The worker this one itself replaced; a stop of that one ends the chain. */
+  movedFrom?: string
   /** Entries to try in order; each one that starts keeps the rest as its own list. */
   candidates: WorkerFallbackEntry[]
   /** Every agent the Task ran on before this move, the stopped worker's last. */
   ran: string[]
+  /** The worker already ended and its Dispatch failed, so there is nothing to stop. */
+  ended: boolean
   /** Sends the usual stop report; one that cannot be written now is retried. */
   report: () => boolean
   /** Writes the move's own outcome mail, true once it exists; one that cannot be written now is retried. */
@@ -37,7 +43,9 @@ const RecordedFallback = lazyZodSchema(() =>
     terminal: z.string().nullish(),
     fallbackAgents: z.array(z.string()).nullish(),
     fallbackEntries: z.array(z.unknown()).nullish(),
-    agentFallback: z.looseObject({ ran: z.array(z.string()) }).nullish()
+    agentFallback: z
+      .looseObject({ ran: z.array(z.string()), fromDispatchId: z.string().nullish() })
+      .nullish()
   })
 )
 
@@ -49,14 +57,15 @@ export function planWorkerAgentFallback(
   presence?: WorkerStopPresence
 ): Omit<WorkerAgentFallbackMove, 'report' | 'deliver'> | null {
   const trigger = workerFallbackTrigger(stop)
-  if (!trigger || (dispatch.status !== 'pending' && dispatch.status !== 'dispatched')) {
+  if (!trigger) {
     return null
   }
+  const ended = workerFallbackAfterEnd(stop)
   const worker = db.workerDispatches.getWorkerDispatch(dispatch.id)
   if (
     !worker ||
-    WORKER_SETTLED_STATES.includes(worker.state) ||
-    db.workerStops.isWorkerStopRequested(dispatch.id)
+    db.workerStops.isWorkerStopRequested(dispatch.id) ||
+    (ended ? !endedOnItsOwn(db, dispatch, stop) : !isRunning(dispatch, worker.state))
   ) {
     return null
   }
@@ -80,11 +89,35 @@ export function planWorkerAgentFallback(
     dispatch,
     stop,
     ...(presence ? { presence } : {}),
+    ...(recorded?.agentFallback?.fromDispatchId
+      ? { movedFrom: recorded.agentFallback.fromDispatchId }
+      : {}),
     trigger,
     fromAgent,
     candidates: [decision.next, ...decision.remaining],
-    ran: recorded?.agentFallback?.ran ?? (fromAgent ? [fromAgent] : [])
+    ran: recorded?.agentFallback?.ran ?? (fromAgent ? [fromAgent] : []),
+    ended
   }
+}
+
+function isRunning(dispatch: DispatchContextRow, state: WorkerDispatchRow['state']): boolean {
+  return (
+    (dispatch.status === 'pending' || dispatch.status === 'dispatched') &&
+    !WORKER_SETTLED_STATES.includes(state)
+  )
+}
+
+/** Its end failed the Dispatch, which is still the Task's latest; a broken circuit never moves. */
+function endedOnItsOwn(
+  db: OrchestrationDb,
+  dispatch: DispatchContextRow,
+  stop: WorkerTurnStop
+): boolean {
+  return (
+    stop.settled === 'failed' &&
+    db.dispatches.getDispatchContextById(dispatch.id)?.status === 'failed' &&
+    db.dispatches.getDispatchContext(dispatch.task_id)?.id === dispatch.id
+  )
 }
 
 function readRecordedFallback(raw: string): z.infer<typeof RecordedFallback> | undefined {
@@ -123,14 +156,21 @@ type Handoff = {
 }
 
 const sameStop = (a: HandedStop, b: HandedStop): boolean =>
-  a.stop.reason === b.stop.reason && a.presence?.generation === b.presence?.generation
+  a.stop.reason === b.stop.reason &&
+  a.stop.hungStretch === b.stop.hungStretch &&
+  a.presence?.generation === b.presence?.generation
 
 /** One move per Dispatch: while it runs, or its mail still owes the coordinator, the same stop seen
  *  again stays quiet. */
 export class WorkerAgentFallbackHandoffs {
   private readonly handoffs = new Map<string, Handoff>()
 
-  constructor(private readonly move: (move: WorkerAgentFallbackMove) => Promise<void>) {}
+  constructor(
+    private readonly move: (move: WorkerAgentFallbackMove) => Promise<void>,
+    /** Watches for someone stopping the worker from its hand-off on, until the returned call. */
+    private readonly watchStops: (dispatchId: string, movedFrom?: string) => () => void = () =>
+      () => {}
+  ) {}
 
   handOff(
     db: OrchestrationDb,
@@ -164,6 +204,7 @@ export class WorkerAgentFallbackHandoffs {
       return false
     }
     const entry: Handoff = { running: true, first: handed }
+    const unwatch = this.watchStops(id, plan.movedFrom)
     this.handoffs.set(id, entry)
     const deliver = this.delivery(entry)
     let delivered = false
@@ -186,6 +227,7 @@ export class WorkerAgentFallbackHandoffs {
           }
         })
         .finally(() => {
+          unwatch()
           entry.running = false
           this.settle(entry)
         })
@@ -244,7 +286,7 @@ export class WorkerAgentFallbackHandoffs {
     }
     this.handoffs.delete(id)
     const { later } = entry
-    if (!later || entry.released) {
+    if (!later) {
       return
     }
     try {
@@ -287,9 +329,13 @@ export class WorkerAgentFallbackHandoffs {
       entry.retry = undefined
       // A running move stays for the same stop seen again, but writes nothing.
       entry.released = true
+      // A stop seen only after the reset is still answered.
+      const waiting = entry.later
+      entry.later = undefined
       try {
         // Nor does a restart owe it: the stop is settled unless the worker has a newer one.
         entry.first.stored()
+        waiting?.stored()
       } catch (error) {
         console.warn('[orchestration] could not settle a worker stop after a reset', id, error)
       }
@@ -300,7 +346,7 @@ export class WorkerAgentFallbackHandoffs {
   }
 }
 
-export type WorkerAgentFallbackHandOff = WorkerAgentFallbackHandoffs['handOff']
+type WorkerAgentFallbackHandOff = WorkerAgentFallbackHandoffs['handOff']
 
 const runtimeHandoffs = new WeakMap<
   object,
@@ -313,11 +359,14 @@ export function workerAgentFallbackHandOff(
 ): WorkerAgentFallbackHandOff {
   let entry = runtimeHandoffs.get(runtime)
   if (!entry) {
-    const handoffs = new WorkerAgentFallbackHandoffs(async (move) => {
-      const { moveWorkerToFallbackAgent } =
-        await import('../../../rpc/methods/orchestration/worker/start/worker-agent-fallback-move')
-      return moveWorkerToFallbackAgent(runtime, move)
-    })
+    const handoffs = new WorkerAgentFallbackHandoffs(
+      async (move) => {
+        const { moveWorkerToFallbackAgent } =
+          await import('../../../rpc/methods/orchestration/worker/start/worker-agent-fallback-move')
+        return moveWorkerToFallbackAgent(runtime, move)
+      },
+      (dispatchId, movedFrom) => watchReplacedWorkerStops(runtime, dispatchId, movedFrom).done
+    )
     entry = { handoffs, handOff: handoffs.handOff.bind(handoffs) }
     runtimeHandoffs.set(runtime, entry)
   }

@@ -12,11 +12,13 @@ import {
   type WorkerAgentFallbackMove
 } from '../../../../../orchestration/workers/turn-stops/worker-agent-fallback-handoff'
 import { stopReportId } from '../../../../../orchestration/workers/turn-stops/worker-turn-stop-report'
+import { readWorkerModelWaitStall } from '../../../../../orchestration/workers/turn-stops/worker-model-wait-stalls'
 import { readActingSessionRecord } from '../../../../orchestration/callers/orchestration-session-caller'
 import { startWorker } from '../worker-start-method'
-import { stopWorkerAndHelpers, stopWorkerToReplace } from '../worker-stop'
+import { stopWorkerAndHelpers, stopWorkerToReplace, withStoppedHelpers } from '../worker-stop'
 import { watchReplacedWorkerStops } from '../stop/replaced-worker-stop-watch'
 import { WORKER_AGENT_UNAVAILABLE } from './launch/worker-agent-host-preflight'
+import { releaseFailedWorkerTerminalBeforeRetry } from '../release/retried-worker-terminal-release'
 import type { WorkerStartInput } from './worker-start-input'
 import { workerFallbackFields } from '#shared/orchestration/workers/worker-agent-fallback'
 import type { WorkerStopReceipt } from '#shared/orchestration/workers/orchestration-worker-stop-receipt'
@@ -25,7 +27,11 @@ import { formatFallbackEntry } from '#shared/bots/fallback/fallback-agent-entry-
 
 const TRIGGER_WORDS = {
   'usage-limit': 'hit a usage, quota or rate limit',
-  'sign-in': 'is waiting on a sign-in'
+  'sign-in': 'is waiting on a sign-in',
+  'start-failed': 'could not start',
+  crashed: 'ended in the middle of a turn',
+  hung: 'made no progress, with no tool running, for 10 minutes',
+  'provider-unavailable': 'found its provider busy or unreachable'
 } as const
 
 /** Stops the limited or signed-out worker and starts its Task on the first fallback agent that starts,
@@ -34,7 +40,7 @@ export async function moveWorkerToFallbackAgent(
   runtime: OrcaRuntimeService,
   move: WorkerAgentFallbackMove
 ): Promise<void> {
-  const stops = watchReplacedWorkerStops(runtime, move.dispatch.id)
+  const stops = watchReplacedWorkerStops(runtime, move.dispatch.id, move.movedFrom)
   try {
     await moveUnlessStopped(runtime, move, stops.cancelled)
   } finally {
@@ -52,27 +58,36 @@ async function moveUnlessStopped(
   const db = runtime.parts.orchestration.getOrchestrationDb()
   // The move runs later than the stop it answers: a worker stopped, settled or resumed since stays put.
   const current = db.dispatches.getDispatchContextById(dispatch.id)
-  if (
-    !from ||
-    !current ||
-    (move.presence !== undefined && move.presence.current() !== move.presence.generation) ||
-    !planWorkerAgentFallback(db, current, stop)
-  ) {
+  // A hang counts only while its silence lasts: output or a planned sleep since then keeps the worker.
+  const resumed =
+    (move.trigger === 'hung' && readWorkerModelWaitStall(dispatch.id) === undefined) ||
+    (move.presence !== undefined && move.presence.current() !== move.presence.generation)
+  if (!from || !current || resumed || !planWorkerAgentFallback(db, current, stop)) {
     move.report()
     return
   }
-  const stopped = await stopWorkerToReplace(runtime, dispatch.id, undefined).catch(
-    (error: unknown) => {
-      console.warn('[orchestration] could not stop a worker to move it on', dispatch.id, error)
-      return null
-    }
-  )
-  if (stopped?.state !== 'stopped' || stopped.alreadySettled) {
+  // A worker that already ended failed its Dispatch on its own: there is nothing to stop.
+  const stopped = move.ended
+    ? null
+    : await stopWorkerToReplace(runtime, dispatch.id, undefined).catch((error: unknown) => {
+        console.warn('[orchestration] could not stop a worker to move it on', dispatch.id, error)
+        return null
+      })
+  if (!move.ended && (stopped?.state !== 'stopped' || stopped.alreadySettled)) {
     // Still running, kept open, or stopped by someone else: its creator hears of the stop as before.
     move.report()
     return
   }
-  const running = helpersNotStopped(stopped)
+  // A start that never got ready may still run its agent, which must be gone before another starts.
+  if (
+    move.ended &&
+    stop.reason === 'never-ready' &&
+    !(await releaseFailedWorkerTerminalBeforeRetry(runtime, db, dispatch.id))
+  ) {
+    move.report()
+    return
+  }
+  const running = helpersNotStopped(stopped ?? (await stopEndedWorkerHelpers(runtime, dispatch.id)))
   if (running.length > 0) {
     // A helper may still write in the workspace, so no backup starts beside it.
     tellHelpersRunning(runtime, move, running)
@@ -151,7 +166,7 @@ async function moveUnlessStopped(
         mailbox: () => dispatchReportMailbox(db, dispatch),
         describe: (task) => ({
           subject: 'Worker could not move to a fallback agent',
-          body: `Worker ${stop.from} on ${move.fromAgent ?? 'its agent'} ${TRIGGER_WORDS[move.trigger]} on task ${task}. Orca stopped it to start the task on its fallback agents, and none is confirmed to be working on it (${refusals.join('; ')}). ${recoveryAdvice(dispatch, attempt)}`
+          body: `Worker ${stop.from} on ${move.fromAgent ?? 'its agent'} ${TRIGGER_WORDS[move.trigger]} on task ${task}. ${move.ended ? 'It had ended, and Orca tried' : 'Orca stopped it'} to start the task on its fallback agents, and none is confirmed to be working on it (${refusals.join('; ')}). ${recoveryAdvice(dispatch, attempt)}`
         }),
         payload: {
           taskId: dispatch.task_id,
@@ -169,6 +184,23 @@ async function moveUnlessStopped(
     )
     return db.inbox.getMessageById(id) !== undefined
   })
+}
+
+/** A worker that ended on its own may leave helpers running; they stop before a backup starts. */
+function stopEndedWorkerHelpers(
+  runtime: OrcaRuntimeService,
+  dispatchId: string
+): Promise<WorkerStopReceipt> {
+  const ended: WorkerStopReceipt = {
+    dispatchId,
+    state: 'failed',
+    alreadySettled: true,
+    processAction: 'none'
+  }
+  return withStoppedHelpers(runtime, dispatchId, undefined, ended).catch((error: unknown) => ({
+    ...ended,
+    helperStopError: errorMessage(error)
+  }))
 }
 
 /** Stops a replacement that started while someone stopped the worker it replaces; true once proven. */
@@ -300,7 +332,7 @@ function tellCreator(
         mailbox: () => dispatchReportMailbox(db, dispatch),
         describe: (task) => ({
           subject: `Worker moved to fallback agent ${started.agent}`,
-          body: `Worker ${stop.from} on ${move.fromAgent ?? 'its agent'} ${TRIGGER_WORDS[move.trigger]}, so Orca stopped it and started task ${task} on ${started.agent}${next ? ` as Dispatch ${next}` : ''}, in the same workspace.${skipped} Its report comes from that worker.`
+          body: `Worker ${stop.from} on ${move.fromAgent ?? 'its agent'} ${TRIGGER_WORDS[move.trigger]}, so Orca ${move.ended ? '' : 'stopped it and '}started task ${task} on ${started.agent}${next ? ` as Dispatch ${next}` : ''}, in the same workspace.${skipped} Its report comes from that worker.`
         }),
         payload: {
           taskId: dispatch.task_id,

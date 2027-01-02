@@ -1,8 +1,9 @@
 /* oxlint-disable typescript/consistent-type-assertions -- SAFETY: fixtures supply only the fields usage-limit recovery reads. */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AgentSessionRecord } from '#shared/agent-session/lifecycle/agent-session-record'
 import type { StructuredAgentId } from '#shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 import { RestartContinuationSupersededError } from './structured-agent-session-restart-continuation'
+import type { HostUnresponsiveCut } from '../../agent-session-journal/journal-sql-unresponsive-cut'
 import type { HostUsageLimitCut } from './structured-agent-session-usage-limit-chain'
 import type { UsageLimitColdCuts } from './structured-agent-session-usage-limit-cold-cuts'
 import type { UsageLimitContinueDeps } from './structured-agent-session-usage-limit-continue-deps'
@@ -201,6 +202,18 @@ describe('usage-limit provider fallback', () => {
     expect(rig.sends).toHaveLength(0)
   })
 
+  it('moves a hung turn whose chat got a new model meanwhile, though a limited one stays on it', async () => {
+    const rig = harness(['codex'])
+    rig.setRecord({
+      ...record,
+      options: { model: 'sonnet' },
+      lastModelPick: { fromModel: 'opus', toModel: 'sonnet', changedBy: { at: RESET_AT - 800 } }
+    } as AgentSessionRecord)
+    expect(await rig.move()).toBe('none')
+    const hung: HostUnresponsiveCut = { ...limited, unresponsive: 'hung' }
+    expect(await rig.move(hung)).toBe('sent')
+  })
+
   it('waits while the chat’s workspace is asleep', async () => {
     const rig = harness(['codex'])
     rig.setAsleep(true)
@@ -388,6 +401,46 @@ describe('usage-limit provider fallback', () => {
     now += 61_000
     expect(await rig.move()).toBe('none')
     expect(rig.sends).toHaveLength(1)
+  })
+
+  it('keeps retrying an unresponsive chat after a retry whose read failed', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: RESET_AT - 500 })
+    try {
+      const rig = harness(['codex', 'gemini'])
+      const reads = [limited, new Error('read failed'), limited]
+      Object.assign(rig.deps, {
+        now: () => Date.now(),
+        readUnresponsiveCut: async () => {
+          const next = reads.shift() ?? limited
+          if (next instanceof Error) {
+            throw next
+          }
+          return next
+        },
+        send: async (params: Record<string, unknown>) => {
+          rig.sends.push(params)
+          return rig.sends.length === 1
+            ? { ok: false, refusal: { details: { reason: 'pickUnavailable' } } }
+            : { ok: true }
+        }
+      })
+      const runner = new UsageLimitProviderFallbackRunner(
+        rig.deps,
+        rig.cold,
+        (_id, read) => read,
+        new Map()
+      )
+      expect(await runner.moveUnresponsive('chat-1')).toBe('waiting')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(rig.sends).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(rig.sends.map((send) => (send.targetSelection as { agent: string }).agent)).toEqual([
+        'codex',
+        'gemini'
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('hands the sweep only the chats whose limit did not move them', async () => {

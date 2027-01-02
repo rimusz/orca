@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AutomationRunUsage } from '#shared/automations/history/automation-run'
 import type { AutomationUsageInput } from '#shared/backend/backend-service-contract'
 import Database from '../../../../sqlite/sync-database'
@@ -9,9 +9,17 @@ import { OrchestrationDb } from '../../db/orchestration-db'
 import { readThroughReaderEntry } from '../../db/reader-worker/orchestration-reader-test-fixture'
 import { createRootDispatch } from '../../db/root-dispatch-test-fixture'
 import { toSqliteUtcTimestamp } from '../../db/utc-timestamp'
+import { createOrcaSessionId } from '#shared/agent-session/identity/orca-session-address'
 import { readWorkerDispatchUsage } from './worker-dispatch-usage'
 import { summarizeWorkerPromptCache } from './worker-dispatch-usage-summary'
 import { recordSettledWorkerUsage } from './worker-usage-recorder'
+import { noteDispatchTurnStart } from './dispatch-turn-start'
+import { readChatRecords } from '../../../../usage/agent-window/chat-records'
+import { recordChatResponseUsage } from '../../../../usage/agent-window/chat-response-usage-ledger'
+import { createQueuedMessageTestRig } from '../../../../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig.test-fixture'
+import { eventually } from '../../../../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig-provider.test-fixture'
+
+vi.mock('../../../../usage/agent-window/chat-records', () => ({ readChatRecords: vi.fn() }))
 
 const MINUTE = 60_000
 const NOW = Date.parse('2026-06-01T12:00:00Z')
@@ -240,6 +248,206 @@ describe('usage of a deleted worker Dispatch', () => {
   }
 })
 
+describe('a follow-up queued in a busy chat', () => {
+  // After this process started, as the response ledger requires.
+  const at = (second: number): number => Date.parse('2099-06-01T12:00:00Z') + second * 1_000
+  const chat = 'chat-kept'
+  const taskMessage = (dispatchId: string) => ({
+    from: {
+      kind: 'agent' as const,
+      senders: [],
+      orchestration: {
+        message: 'task' as const,
+        runId: 'run_legacy_local',
+        taskId: 'task',
+        dispatchId
+      }
+    }
+  })
+  function chatDispatch(
+    db: OrchestrationDb,
+    sentAt: number,
+    completedAt: number,
+    turnStartedAt: number | null
+  ): string {
+    const task = db.tasks.createTask({ runId: 'run_legacy_local', spec: 'chat task' })
+    const { id } = createRootDispatch(db, task.id, `term_${sentAt}`)
+    db.db
+      .prepare(
+        'UPDATE dispatch_contexts SET assignee_orca_session_id = ?, created_at = ?, dispatched_at = ? WHERE id = ?'
+      )
+      .run(chat, toSqliteUtcTimestamp(sentAt), new Date(sentAt).toISOString(), id)
+    if (turnStartedAt !== null) {
+      noteDispatchTurnStart(() => db, taskMessage(id), turnStartedAt)
+      // A retried hand-over of the same task keeps the first start.
+      noteDispatchTurnStart(() => db, taskMessage(id), turnStartedAt + 30_000)
+    }
+    db.db
+      .prepare("UPDATE dispatch_contexts SET status = 'completed', completed_at = ? WHERE id = ?")
+      .run(new Date(completedAt).toISOString(), id)
+    db.db
+      .prepare(
+        `INSERT INTO worker_dispatches (dispatch_id, state, stage, worktree_id, start_options)
+         VALUES (?, 'succeeded', 'accepted', 'wt-1', '{"agent":"grok"}')`
+      )
+      .run(id)
+    return id
+  }
+  const recordedUsage = (db: OrchestrationDb, id: string): AutomationRunUsage => {
+    const row = db.db.prepare('SELECT usage FROM dispatch_contexts WHERE id = ?').get(id)
+    return JSON.parse(String(row?.usage)).usage
+  }
+  const respond = (session: string, second: number, inputTokens: number) =>
+    recordChatResponseUsage(session, at(second), {
+      inputTokens,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      outputTokens: 1
+    })
+  const runsGrok = (session: string) =>
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the collector reads only the record's provider and chain.
+    vi.mocked(readChatRecords).mockReturnValue({
+      getRecord: () => ({
+        provider: 'grok',
+        providerHandleChain: [{ handle: { nativeId: session } }]
+      })
+    } as unknown as ReturnType<typeof readChatRecords>)
+  const record = (db: OrchestrationDb) =>
+    recordSettledWorkerUsage(db, { claudeUsage: null, codexUsage: null }, at(600))
+
+  it("counts from its own turn's start, leaving the earlier turn's responses to that turn", async () => {
+    runsGrok('grok-queued')
+    const db = openDb()
+    const first = chatDispatch(db, at(0), at(60), at(1))
+    // Sent at 50 s, while the first still ran; its own turn began at 70 s.
+    const followUp = chatDispatch(db, at(50), at(120), at(70))
+    respond('grok-queued', 30, 100)
+    respond('grok-queued', 55, 20)
+    respond('grok-queued', 65, 3)
+    respond('grok-queued', 90, 5_000)
+    await record(db)
+    expect(recordedUsage(db, first)).toMatchObject({ status: 'known', inputTokens: 123 })
+    expect(recordedUsage(db, followUp)).toMatchObject({ status: 'known', inputTokens: 5_000 })
+  })
+
+  it('stops at the next turn to start, though that task was sent after one still waiting', async () => {
+    runsGrok('grok-reordered')
+    const db = openDb()
+    const first = chatDispatch(db, at(0), at(60), at(1))
+    const overtaken = chatDispatch(db, at(40), at(150), at(110))
+    // Sent last, then moved ahead of the waiting one.
+    const overtaking = chatDispatch(db, at(50), at(100), at(70))
+    respond('grok-reordered', 30, 100)
+    respond('grok-reordered', 90, 20)
+    respond('grok-reordered', 140, 3)
+    await record(db)
+    expect([first, overtaken, overtaking].map((id) => recordedUsage(db, id).inputTokens)).toEqual([
+      100, 3, 20
+    ])
+  })
+
+  it('is unknown when the chat refused its task, whatever the chat answered next', async () => {
+    runsGrok('grok-refused')
+    const db = openDb()
+    const handOver = (orcaSessionId: string) => {
+      const task = db.tasks.createTask({ runId: 'run_legacy_local', spec: 'refused task' })
+      const { dispatch } = db.workerStarts.createStartingWorkerDispatch({
+        creator: {
+          kind: 'session',
+          orcaSessionId: createOrcaSessionId(() => '11111111-1111-4111-8111-111111111111')
+        },
+        maxDepth: 10,
+        taskId: task.id,
+        startOptions: { agent: 'grok' }
+      })
+      db.db
+        .prepare(
+          "UPDATE dispatch_contexts SET assignee_orca_session_id = ?, created_at = '2099-06-01 12:00:00' WHERE id = ?"
+        )
+        .run(orcaSessionId, dispatch.id)
+      noteDispatchTurnStart(() => db, taskMessage(dispatch.id), at(1))
+      return { taskId: task.id, dispatchId: dispatch.id }
+    }
+    const atStart = handOver('chat-refused-at-start')
+    db.workerDispatches.failWorkerStart(atStart.dispatchId, 'dispatch_input', 'refused')
+    const afterStart = handOver('chat-refused-after-start')
+    db.workerDispatches.markWorkerDispatchReady(afterStart.dispatchId)
+    db.workerReports.settleWorkerReport({
+      ...afterStart,
+      outcome: 'failed',
+      result: 'refused',
+      startFailure: { status: 'failed', reason: 'refused' }
+    })
+    respond('grok-refused', 30, 100)
+    for (const { dispatchId } of [atStart, afterStart]) {
+      db.db
+        .prepare('UPDATE dispatch_contexts SET completed_at = ? WHERE id = ?')
+        .run(new Date(at(2)).toISOString(), dispatchId)
+    }
+    await record(db)
+    for (const { dispatchId } of [atStart, afterStart]) {
+      expect(recordedUsage(db, dispatchId)).toMatchObject({ status: 'unavailable' })
+    }
+  })
+
+  it('is unknown, with the turn before it, when its start was never stored', async () => {
+    runsGrok('grok-older')
+    const seeded = openDb()
+    const first = chatDispatch(seeded, at(0), at(60), at(1))
+    dbs.pop()!.close()
+    const file = path.join(dir, 'orchestration-0.db')
+    const raw = new Database(file)
+    raw.exec('ALTER TABLE dispatch_contexts DROP COLUMN turn_started_at')
+    raw.close()
+    // An upgrade: the row from before the column has no start, and one after it does.
+    const db = new OrchestrationDb(file)
+    dbs.push(db)
+    const later = chatDispatch(db, at(200), at(260), at(201))
+    const unstarted = chatDispatch(db, at(270), at(330), null)
+    respond('grok-older', 30, 100)
+    respond('grok-older', 230, 40)
+    respond('grok-older', 300, 7)
+    await record(db)
+    for (const id of [first, later, unstarted]) {
+      expect(recordedUsage(db, id)).toMatchObject({
+        status: 'unavailable',
+        unavailableReason: 'ambiguous_session',
+        inputTokens: null
+      })
+    }
+  })
+
+  it('stores the start when the chat hands the queued task over, not when it is queued', async () => {
+    const db = openDb()
+    const task = db.tasks.createTask({ runId: 'run_legacy_local', spec: 'queued task' })
+    const { id } = createRootDispatch(db, task.id, 'term_queued')
+    const startedAt = () =>
+      db.db.prepare('SELECT turn_started_at FROM dispatch_contexts WHERE id = ?').get(id)
+        ?.turn_started_at
+    const rig = await createQueuedMessageTestRig({
+      hostDeps: {
+        turnContext: {
+          plan: async () => null,
+          handedOver: (_sessionId, message) => noteDispatchTurnStart(() => db, message)
+        }
+      }
+    })
+    try {
+      const running = await rig.workingSend()
+      const queued = rig.send('queued task', 'queue-if-active', {
+        internal: true,
+        ...taskMessage(id)
+      })
+      expect(await queued.result).toMatchObject({ ok: true, value: { queued: {} } })
+      expect(startedAt()).toBeNull()
+      await rig.settleRejected(running, 'the running turn ended')
+      await eventually(() => expect(startedAt()).toEqual(expect.any(String)))
+    } finally {
+      await rig.dispose()
+    }
+  })
+})
+
 describe('paired-server worker Dispatch usage', () => {
   it("reads a worker that ran on a paired server from that server, never from this host's logs", async () => {
     const db = openDb()
@@ -284,7 +492,7 @@ describe('paired-server worker Dispatch usage', () => {
     expect(asked).toEqual([
       {
         environmentId: 'env-a',
-        request: { dispatchId: id, agent: 'claude', startedAt, completedAt }
+        request: { dispatchId: id, agent: 'claude', startedAt, completedAt, nextStartedAt: null }
       }
     ])
     expect(summarizeWorkerPromptCache(readWorkerDispatchUsage(db, { now: NOW }))).toEqual([
@@ -295,5 +503,52 @@ describe('paired-server worker Dispatch usage', () => {
         })
       })
     ])
+  })
+
+  it('passes the next Dispatch to the same terminal to the paired server, so its window stops there', async () => {
+    const db = openDb()
+    const settle = (handle: string, createdAt: number, completedAt: number | null): string => {
+      const task = db.tasks.createTask({ runId: 'run_legacy_local', spec: `task ${createdAt}` })
+      const { id } = createRootDispatch(db, task.id, handle)
+      db.db
+        .prepare(
+          `UPDATE dispatch_contexts SET status = ?, created_at = ?, dispatched_at = ?, completed_at = ?
+            WHERE id = ?`
+        )
+        .run(
+          completedAt === null ? 'dispatched' : 'completed',
+          toSqliteUtcTimestamp(createdAt),
+          new Date(createdAt).toISOString(),
+          completedAt === null ? null : new Date(completedAt).toISOString(),
+          id
+        )
+      db.db
+        .prepare(
+          `INSERT INTO worker_dispatches (dispatch_id, state, stage, worktree_id, start_options)
+           VALUES (?, 'succeeded', 'accepted', 'wt-remote', ?)`
+        )
+        .run(id, JSON.stringify({ agent: 'grok', on: 'env-a' }))
+      db.db
+        .prepare(
+          `INSERT INTO federated_dispatches (dispatch_id, environment_id, environment_name, peer_fingerprint)
+           VALUES (?, 'env-a', 'host-a', 'peer-a')`
+        )
+        .run(id)
+      return id
+    }
+    const first = settle('term_kept', NOW - 20 * MINUTE, NOW - 10 * MINUTE)
+    const nextAt = NOW - 10 * MINUTE + 10_000
+    settle('term_kept', nextAt, null)
+    const asked: { dispatchId: string; nextStartedAt: number | null }[] = []
+    await recordSettledWorkerUsage(
+      db,
+      { claudeUsage: null, codexUsage: null },
+      NOW,
+      async (_env, request) => {
+        asked.push(request)
+        return known('claude', 0)
+      }
+    )
+    expect(asked).toMatchObject([{ dispatchId: first, nextStartedAt: nextAt }])
   })
 })

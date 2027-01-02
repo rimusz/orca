@@ -19,10 +19,12 @@ import {
 import { sharedSessionUsage } from '../workers/usage/worker-usage-recorder'
 
 /** Start stages a federated attachment can fail in before any agent got its brief; a worktree kept
- *  from such a start holds only earlier sessions. */
+ *  from such a start holds only earlier sessions. A failed `dispatch_input` may have refused the
+ *  write before any of the brief went in, so it is not taken as delivered either. */
 const FEDERATED_BEFORE_BRIEF_STAGES = new Set([
   'worktree_create',
   'worktree_resolve',
+  'dispatch_input',
   ...BEFORE_BRIEF_STAGES
 ])
 
@@ -42,7 +44,12 @@ export async function collectAttachmentUsage(
   connection: OrchestrationDbConnection,
   clients: AgentUsageClients | null,
   attachment: RemoteDispatchAttachmentRow,
-  window: { agent: string; startedAt: number | null; completedAt: number | null }
+  window: {
+    agent: string
+    startedAt: number | null
+    completedAt: number | null
+    nextStartedAt?: number | null
+  }
 ): Promise<AutomationRunUsage> {
   if (!federatedAttachmentRanAgent(attachment)) {
     return unavailableAgentUsage(
@@ -60,6 +67,7 @@ export async function collectAttachmentUsage(
       providerSessionId: null,
       startedAt: window.startedAt,
       completedAt: window.completedAt,
+      nextStartedAt: window.nextStartedAt ?? null,
       scanStartedAfter: settledScanFloor(window.completedAt)
     },
     clients ?? { claudeUsage: null, codexUsage: null }

@@ -7,6 +7,7 @@ import { BotSchema } from '#shared/bots/core/bot-record-schemas'
 import type { AutomationBotTarget } from '#shared/automation-bot-target'
 import { folderWorkspaceKey } from '#shared/workspace/identity/workspace-scope'
 import type { AgentSessionRecord } from '#shared/agent-session/lifecycle/agent-session-record'
+import { agentSessionLeaseFixture } from '#shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
 import { BotController } from './core/bot-controller'
 import { localBotHomeFilesystem, writeBotHome } from './workspaces/bot-home'
 import { botStructuredSessionWiring } from './chats/bot-structured-session-wiring'
@@ -18,6 +19,10 @@ import { makeTestBot } from './core/bot.test-fixture'
 import { createQueuedMessageTestRig } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig.test-fixture'
 import { eventually } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig-provider.test-fixture'
 import { setStructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
+import {
+  pickAgentSessionOption,
+  recordAgentSessionRanOptions
+} from '../runtime/agent-session/records/agent-session-record-options'
 import { DeletedChats } from '../native-chat/chat-deletion/deleted-chats'
 import { HOST_TEST_LOCATION } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-host-test-data.test-fixture'
 
@@ -164,8 +169,12 @@ describe('bot agent fallback on a usage limit', () => {
       sonnet,
       { agent: 'codex' }
     ])
-    expect(candidates(homeRecord('claude', 'opus'))).toEqual([sonnet, { agent: 'codex' }])
-    expect(candidates(homeRecord('claude', 'sonnet'))).toEqual(named('codex'))
+    const picked = (model: string) => ({
+      ...homeRecord('claude', model),
+      lastModelPick: { toModel: model, changedBy: { at: 1 } }
+    })
+    expect(candidates(picked('opus'))).toEqual([sonnet, { agent: 'codex' }])
+    expect(candidates(picked('sonnet'))).toEqual(named('codex'))
   })
 
   it('counts a default model a person picked in the chat as the entry that names it', async () => {
@@ -221,6 +230,11 @@ describe('bot agent fallback on a usage limit', () => {
         })
       })
       expect(rig.store.getRecord('owner-home')?.sessionId).toBe('owner-home')
+      const switchedAtFence = rig.store.getRecord('owner-home')?.providerSwitchedAtFence
+      expect(switchedAtFence).toBeTypeOf('number')
+      expect(env.bot().fallbackHolds).toMatchObject([
+        { entry: { agent: 'codex' }, switchedAtFence }
+      ])
       expect(env.bot().agent).toBe('claude')
       expect(env.bot().chatAgent).toBe('claude')
       expect(env.bot().fallbackAgents).toEqual(['codex', 'gemini'])
@@ -318,7 +332,12 @@ describe('bot agent fallback on a usage limit', () => {
     expect(await agentFallback.switched(homeRecord('codex'), 'acp:custom', 'move')).toBe(true)
     expect(updates).toEqual([undefined])
     expect(bot().fallbackHolds).toEqual([
-      { sessionId: 'owner-home', botAgent: 'acp:custom', to: 'codex' }
+      {
+        sessionId: 'owner-home',
+        botAgent: 'acp:custom',
+        to: 'codex',
+        entry: { agent: 'codex' }
+      }
     ])
   })
 
@@ -412,7 +431,7 @@ describe('bot agent fallback on a usage limit', () => {
     expect(env.bot().fallbackHolds).toEqual([
       ...active,
       { ...hold('not-followed'), released: true },
-      hold('bot-group-member-room')
+      { ...hold('bot-group-member-room'), entry: { agent: 'codex' } }
     ])
   })
 
@@ -468,6 +487,137 @@ describe('bot agent fallback on a usage limit', () => {
     expect(restarted.movedOn?.(seat('gemini'), 'turn-2')).toBe('move-2')
     expect(restarted.movedOn?.(seat('gemini'), 'turn-3')).toBeUndefined()
   })
+
+  const placed = (bot: Bot, settings: object = {}) => {
+    let saved = bot
+    const edit = (patch: object) => (saved = BotSchema.parse({ ...saved, ...patch }))
+    const { fallback, switched } = createBotAgentFallback({
+      botOfRecord: () => saved,
+      bots: {
+        update: async (_id, change) =>
+          edit((typeof change === 'function' ? change(saved) : change) ?? {}),
+        agentChanges: () => 0
+      },
+      getSettings: () => settings
+    })
+    return { fallback, switched, edit, bot: () => saved }
+  }
+
+  it('starts a chat that never moved at the top of the order after the default model changed', () => {
+    const bot = botOf({
+      fallbackAgents: ['claude', 'codex'],
+      fallbackEntries: [
+        { agent: 'claude', model: 'opus' },
+        { agent: 'claude', model: 'sonnet' },
+        { agent: 'codex' }
+      ]
+    })
+    const { candidates } = placed(bot, {
+      agentLaunchChoices: { claude: { model: 'opus' } }
+    }).fallback
+    const startedOnSonnet = homeRecord('claude', 'sonnet')
+    expect(candidates(startedOnSonnet)).toEqual([
+      { agent: 'claude', model: 'opus' },
+      { agent: 'codex' }
+    ])
+    // Someone who picked Sonnet put the chat on that entry.
+    const lastModelPick = { toModel: 'sonnet', changedBy: { at: 1 } }
+    expect(candidates({ ...startedOnSonnet, lastModelPick })).toEqual(named('codex'))
+  })
+
+  it('goes on from the entry whose effort a person picked in a chat that never moved', () => {
+    const low = { agent: 'claude', model: 'opus', effort: 'low' } as const
+    const { candidates } = placed(
+      botOf({
+        fallbackAgents: ['codex', 'claude', 'gemini'],
+        fallbackEntries: [{ agent: 'codex' }, low, { agent: 'gemini' }]
+      }),
+      { agentLaunchChoices: { claude: { model: 'opus' } } }
+    ).fallback
+    const on = (effort: string) => ({
+      ...homeRecord('claude'),
+      options: { model: 'opus', effort }
+    })
+    expect(candidates({ ...on('low'), effortPicked: true })).toEqual(named('gemini'))
+    // An effort that was only reported, or that no entry names, leaves the chat where it started.
+    expect(candidates(on('low'))).toEqual(named('codex', 'gemini'))
+    expect(candidates({ ...on('high'), effortPicked: true })).toEqual(named('codex', 'gemini'))
+  })
+
+  it('goes on from the entry a chat moved to, whatever model it reports, over restarts and edits', async () => {
+    const sonnet = { agent: 'claude', model: 'sonnet' } as const
+    const before = placed(
+      botOf({
+        agent: 'codex',
+        fallbackAgents: ['claude', 'gemini'],
+        fallbackEntries: [{ agent: 'claude' }, { agent: 'gemini' }, sonnet]
+      })
+    )
+    const moved = { ...homeRecord('claude'), providerSwitchedAtFence: 4 }
+    before.fallback.begin('owner-home', { agent: 'claude' }, 'move')
+    expect(await before.switched(moved, 'codex', 'move')).toBe(true)
+    // As after a restart.
+    const after = placed(before.bot())
+    const { candidates } = after.fallback
+    const reported = { ...moved, options: { model: 'sonnet' } }
+    expect(candidates(reported)).toEqual(named('gemini'))
+    // A later pick of a model or an agent is the chat's new place.
+    const lastModelPick = { toModel: 'sonnet', changedBy: { at: 9 } }
+    expect(candidates({ ...reported, lastModelPick })).toEqual([])
+    expect(candidates({ ...reported, providerSwitchedAtFence: 5 })).toEqual([])
+    // A reordered list goes on after that entry; one without it, from the model the chat runs.
+    after.edit({
+      fallbackAgents: ['claude', 'gemini', 'grok'],
+      fallbackEntries: [sonnet, { agent: 'gemini' }, { agent: 'claude' }, { agent: 'grok' }]
+    })
+    expect(candidates(reported)).toEqual(named('grok'))
+    after.edit({ fallbackEntries: [sonnet, { agent: 'gemini' }, { agent: 'grok' }] })
+    expect(candidates(reported)).toEqual(named('gemini', 'grok'))
+    // So does a move saved before places were.
+    const { entry: _entry, switchedAtFence: _fence, ...old } = before.bot().fallbackHolds![0]!
+    expect(placed({ ...before.bot(), fallbackHolds: [old] }).fallback.candidates(reported)).toEqual(
+      []
+    )
+  })
+
+  it.each(['high', undefined])(
+    'finds a chat moved to an entry with effort %s by the effort a person picked since',
+    async (effort) => {
+      const opus = { agent: 'claude', model: 'opus' } as const
+      const moved = { ...opus, ...(effort ? { effort } : {}) }
+      const { fallback, switched } = placed(
+        botOf({
+          agent: 'gemini',
+          fallbackAgents: ['claude', 'codex', 'grok'],
+          fallbackEntries: [
+            moved,
+            { agent: 'codex' },
+            { ...opus, effort: 'low' },
+            { agent: 'grok' }
+          ]
+        })
+      )
+      const at = { sessionId: 'owner-home', fence: 4, models: undefined, now: 9 }
+      const record = {
+        ...homeRecord('claude'),
+        providerSwitchedAtFence: 4,
+        options: { model: 'opus', ...(effort ? { effort } : {}) },
+        lease: agentSessionLeaseFixture({
+          runtimeFence: 4,
+          claimStatus: 'released',
+          ownerProcess: null
+        })
+      }
+      fallback.begin('owner-home', moved, 'move')
+      expect(await switched(record, 'gemini', 'move')).toBe(true)
+      // An effort its agent only reported is no pick.
+      const ran = { ...at, model: 'opus', options: { effort: 'low' } }
+      const reported = recordAgentSessionRanOptions(record, ran)
+      expect(fallback.candidates(reported)).toEqual(named('codex', 'grok'))
+      const picked = pickAgentSessionOption(reported, { ...at, key: 'effort', value: 'low' })
+      expect(fallback.candidates(picked)).toEqual(named('grok'))
+    }
+  )
 
   it('moves a run on an agent its automation pins only when the automation opts in', () => {
     const bot = botOf()

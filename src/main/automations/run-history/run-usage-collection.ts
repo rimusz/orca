@@ -77,14 +77,21 @@ export async function collectAutomationRunUsage({
     )
   }
   const chatSessionId = run.sessionKind === 'chat' ? run.chatSessionId : null
+  const chatCreated = chatCreatedAt(chatSessionId)
+  const sharedChat = chatCreated !== null && chatCreated < run.createdAt
+  // A bot's run in a chat that had turns before it is counted as that chat's turn, with the bot; only
+  // a run whose own Claude turn is known shows its tokens too, and the bot's rates leave it out.
+  if (sharedChat && automation.bot && !(provider === 'claude' && claudeChatTurn)) {
+    return unavailableAgentUsage(
+      collectedAt,
+      provider,
+      'ambiguous_session',
+      "This run went to a bot chat that had turns before it, so its tokens count with the bot's."
+    )
+  }
   // Grok and agy are read over a time window of the chat; in a chat that had turns before the run,
   // a turn queued ahead of the run's would fall inside it.
-  const chatCreated = chatCreatedAt(chatSessionId)
-  if (
-    (provider === 'grok' || provider === 'antigravity') &&
-    chatCreated !== null &&
-    chatCreated < run.createdAt
-  ) {
+  if (sharedChat && (provider === 'grok' || provider === 'antigravity')) {
     return unavailableAgentUsage(
       collectedAt,
       provider,
@@ -105,17 +112,19 @@ export async function collectAutomationRunUsage({
       startedAt: run.startedAt,
       completedAt: collectedAt,
       ...(needsClaudeTurn ? { claudeChatTurn: claudeChatTurn ?? null } : {}),
+      ...(needsClaudeTurn && claudeChatTurn ? { turnStartedAt: claudeChatTurn.startedAt } : {}),
       chatSessionId,
       turnEndedAt
     },
     { claudeUsage, codexUsage }
   )
-  // A chat run had its provider session to itself: it began within the run, or in a chat made for it.
-  // A terminal run may have been sent to an agent already running there, and a reused chat's Claude
-  // turn may continue its session, so the summary infers those from earlier runs.
-  return usage.status === 'known' && run.sessionKind === 'chat' && !needsClaudeTurn
-    ? { ...usage, continuedSession: false }
-    : usage
+  // A chat made for the run gave it a provider session of its own. A reused chat continued its
+  // session (Claude and Codex live meters measure it), and a terminal run may have been sent to an
+  // agent already running there, so the summary infers those from earlier runs.
+  if (usage.status !== 'known' || run.sessionKind !== 'chat') {
+    return usage
+  }
+  return sharedChat ? { ...usage, continuedSession: true } : { ...usage, continuedSession: false }
 }
 
 export async function writeAutomationRunUsage(input: {

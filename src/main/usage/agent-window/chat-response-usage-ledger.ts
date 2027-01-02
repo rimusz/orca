@@ -22,7 +22,8 @@ const lostThrough = new Map<string, number>()
 // The newest loss whose session's own mark was itself dropped: any window reaching back to it is short.
 let forgottenLossThrough = -Infinity
 
-function noteLost(providerSessionId: string, at: number): void {
+/** Marks a session short through `at`: a window reaching back to it is incomplete. */
+export function noteLost(providerSessionId: string, at: number): void {
   const previous = lostThrough.get(providerSessionId) ?? at
   lostThrough.delete(providerSessionId)
   lostThrough.set(providerSessionId, Math.max(at, previous))
@@ -64,6 +65,15 @@ export function recordChatResponseUsage(
       )
       ledgers.delete(oldest)
     }
+  }
+}
+
+/** Sets the session's newest response's output to its final count, which some providers report
+ *  only when the response ends; its prompt side and time stay as recorded. */
+export function finishChatResponseOutput(providerSessionId: string, outputTokens: number): void {
+  const newest = ledgers.get(providerSessionId)?.at(-1)
+  if (newest) {
+    newest.outputTokens = outputTokens
   }
 }
 

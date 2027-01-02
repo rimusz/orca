@@ -1,5 +1,6 @@
 import type { AutomationUsageInput } from '#shared/backend/backend-service-contract'
 import type { AutomationRunUsage } from '#shared/automations/history/automation-run'
+import type { AgentSessionConversationView } from '#shared/agent-session/lifecycle/leases/agent-session-conversation-view'
 import { readChatRecords } from './chat-records'
 
 /** Every provider session id the chat has had, oldest first, when it runs that provider. */
@@ -10,9 +11,16 @@ export function chatProviderSessionIds(
   if (!chatSessionId || !provider) {
     return []
   }
-  const record = readChatRecords()?.getRecord(chatSessionId)
+  return recordProviderSessionIds(readChatRecords()?.getRecord(chatSessionId), provider)
+}
+
+/** Every provider session id this chat record names, oldest first, when it runs that provider. */
+export function recordProviderSessionIds(
+  record: Pick<AgentSessionConversationView, 'provider' | 'providerHandleChain'> | null | undefined,
+  provider: AutomationRunUsage['provider']
+): string[] {
   // A resume can append another link naming the same session; each is read once.
-  return record?.provider === provider
+  return provider && record?.provider === provider
     ? [...new Set(record.providerHandleChain.map((link) => link.handle.nativeId))]
     : []
 }
@@ -53,6 +61,9 @@ export type AgentWindowUsageInput = AutomationUsageInput & {
   nextStartedAt?: number | null
   /** When its turn ended, if seen: a chat's next turn may start before usage is collected. */
   turnEndedAt?: number
+  /** When the run's own turn began in its chat, for the per-response meters; null when unknown, and
+   *  absent for a run that never waits behind another turn. */
+  turnStartedAt?: number | null
 }
 
 /** The window's end: its turn's end when seen, else the tail after completion, cut where the
@@ -77,7 +88,11 @@ export function knownUsage(
     cacheReadTokens: tokens.cacheRead,
     cacheWriteTokens: tokens.cacheWrite,
     reasoningOutputTokens: null,
-    totalTokens: tokens.input + tokens.cacheRead + (tokens.cacheWrite ?? 0) + tokens.output,
+    // Codex's input already counts its cached tokens.
+    totalTokens:
+      provider === 'codex'
+        ? tokens.input + tokens.output
+        : tokens.input + tokens.cacheRead + (tokens.cacheWrite ?? 0) + tokens.output,
     estimatedCostUsd: null,
     estimatedCostSource: null,
     providerSessionId,

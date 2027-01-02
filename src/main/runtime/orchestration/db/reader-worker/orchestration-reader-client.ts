@@ -73,6 +73,12 @@ const IN_PLACE: {
   remoteAttachmentSharesTerminal: () => {
     throw new Error('remoteAttachmentSharesTerminal needs an orchestration database file')
   },
+  lastBotTurn: () => {
+    throw new Error('lastBotTurn needs an orchestration database file')
+  },
+  botTurnPromptCache: () => {
+    throw new Error('botTurnPromptCache needs an orchestration database file')
+  },
   connectorWorkerCandidates: (connection, args) =>
     readConnectorWorkerCandidates(connection, args.sessionIds, args.now),
   workerTerminalListPage: (connection, args) => readWorkerTerminalListPage(connection, args),

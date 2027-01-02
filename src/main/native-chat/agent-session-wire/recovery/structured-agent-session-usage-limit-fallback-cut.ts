@@ -4,7 +4,10 @@ import {
   type HostUsageLimitCut
 } from './structured-agent-session-usage-limit-chain'
 import type { UsageLimitContinueDeps } from './structured-agent-session-usage-limit-continue-deps'
-import { isCurrentFallbackEntry } from '#shared/bots/fallback/fallback-agent-entries'
+import {
+  fallbackEntryKey,
+  isCurrentFallbackEntry
+} from '#shared/bots/fallback/fallback-agent-entries'
 import { runsOnEntry } from './structured-agent-session-usage-limit-fallback-model'
 import {
   cancelsCut,
@@ -38,18 +41,20 @@ export function isMovableCut(
   )
 }
 
-/** Whether the chat has an agent it could move to now. */
-export function hasNextFallbackAgent(
+/** The entry the chat moves to next, skipping those this cut's host already `refused`. */
+export function nextFallbackEntry(
   deps: Pick<UsageLimitContinueDeps, 'host' | 'canSwitchTo'>,
-  id: string
-): boolean {
-  const record = deps.host.store.getRecord(id)
-  if (!record) {
-    return false
-  }
+  record: AgentSessionRecord,
+  cut: Pick<HostUsageLimitCut, 'model'> = {},
+  refused: readonly string[] = []
+) {
   const runsOn = runsOnEntry(record)
-  return (deps.host.usageLimitProviderFallback?.candidates(record) ?? []).some(
+  return deps.host.usageLimitProviderFallback?.candidates(record).find(
     (entry) =>
-      !isCurrentFallbackEntry(entry, runsOn) && deps.canSwitchTo?.(record, entry.agent) !== false
+      !isCurrentFallbackEntry(entry, runsOn) &&
+      // The limited turn can have run another model than the one the chat has saved.
+      !(cut.model && isCurrentFallbackEntry(entry, { agent: runsOn.agent, model: cut.model })) &&
+      !refused.includes(fallbackEntryKey(entry)) &&
+      deps.canSwitchTo?.(record, entry.agent) !== false
   )
 }

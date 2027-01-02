@@ -19,6 +19,7 @@ import {
   unavailableAgentUsage
 } from '../../usage/agent-window/agent-window-usage'
 import type { AutomationRunWriter } from './run-writer'
+import { withoutPartialUsage } from './moved-run-usage'
 
 /**
  * A chat run's record names the agent it ran on, which its automation (or bot) may have switched
@@ -135,6 +136,7 @@ export async function writeAutomationRunUsage(input: {
   turnEndedAt: number
   claudeUsage: AutomationUsageClient | null
   codexUsage: AutomationUsageClient | null
+  changedAgent?: true
 }): Promise<AutomationRun> {
   const { store, run } = input
   const usage = await collectAutomationRunUsage({
@@ -153,7 +155,7 @@ export async function writeAutomationRunUsage(input: {
       status: run.status,
       workspaceId: run.workspaceId,
       terminalSessionId: run.terminalSessionId,
-      usage,
+      usage: withoutPartialUsage(run, usage, input.changedAgent),
       error: run.error
     })
   } catch (error) {

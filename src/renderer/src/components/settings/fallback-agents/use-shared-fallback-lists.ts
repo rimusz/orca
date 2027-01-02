@@ -15,6 +15,8 @@ import {
   readSharedFallbackEntries,
   readSharedWorkerFallbackEntries,
   sharedFallbackSettingsUpdate,
+  withUnknownSharedFallbackEntries,
+  withUnknownSharedWorkerFallbackEntries,
   type FallbackAgentEntry
 } from '#shared/bots/fallback/fallback-agent-entries'
 import type { SettingsHostScope } from '@/runtime/hosts/selection/settings-host-scope'
@@ -30,6 +32,9 @@ export type SharedFallbackList = {
   edit: (next: FallbackAgentEntry[]) => void
   state: 'loading' | 'ready' | 'unsupported' | 'error'
   readOnly: boolean
+  /** Saved entries of agents this build does not know; kept after the shown rows, so they take up
+   *  rows of the cap too. */
+  hidden: number
 }
 
 type SavedLists = Partial<
@@ -115,12 +120,13 @@ export function useSharedFallbackLists(
   const scope = JSON.stringify(target)
   const [chatList, editChat] = usePendingSettingValue(
     readSharedFallbackEntries(saved),
-    (next) => write({ sharedFallbackEntries: next }),
+    (next) => write({ sharedFallbackEntries: withUnknownSharedFallbackEntries(saved, next) }),
     scope
   )
   const [workerList, editWorker] = usePendingSettingValue(
     workerSupported ? readSharedWorkerFallbackEntries(saved) : [],
-    (next) => write({ sharedWorkerFallbackEntries: next }),
+    (next) =>
+      write({ sharedWorkerFallbackEntries: withUnknownSharedWorkerFallbackEntries(saved, next) }),
     scope
   )
   return {
@@ -129,13 +135,15 @@ export function useSharedFallbackLists(
       list: chatList,
       edit: editChat,
       state: stateWhen(chatSupported),
-      readOnly: value?.chatWritable === false
+      readOnly: value?.chatWritable === false,
+      hidden: withUnknownSharedFallbackEntries(saved, []).length
     },
     worker: {
       list: workerList,
       edit: editWorker,
       state: stateWhen(workerSupported),
-      readOnly: value?.workerWritable === false
+      readOnly: value?.workerWritable === false,
+      hidden: withUnknownSharedWorkerFallbackEntries(saved, []).length
     }
   }
 }

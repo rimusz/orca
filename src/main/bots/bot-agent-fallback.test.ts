@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Bot } from '#shared/bot-types'
+import { BotSchema } from '#shared/bots/core/bot-record-schemas'
+import type { AutomationBotTarget } from '#shared/automation-bot-target'
 import { folderWorkspaceKey } from '#shared/workspace/identity/workspace-scope'
 import type { AgentSessionRecord } from '#shared/agent-session/lifecycle/agent-session-record'
 import { BotController } from './core/bot-controller'
@@ -425,5 +427,104 @@ describe('bot agent fallback on a usage limit', () => {
     expect(wiring.resolveDefaultTargetSelection(roomSeat('codex'))).toMatchObject({
       agent: 'claude'
     })
+  })
+
+  it('keeps each move a limit made across a restart, so a run on its turn still follows it', async () => {
+    let bot = botOf()
+    const wire = () =>
+      createBotProviderSwitchWiring({
+        botOfRecord: () => bot,
+        bots: {
+          setHome: async () => bot,
+          update: async (_id, edit) => {
+            const patch = typeof edit === 'function' ? edit(bot) : edit
+            // As the bot store saves and reads it back.
+            bot = BotSchema.parse({ ...bot, fallbackHolds: patch?.fallbackHolds })
+            return bot
+          },
+          agentChanges: () => 0
+        },
+        getSettings: () => ({}),
+        groupMemberBotId: () => 'bot-1'
+      })
+    const wiring = wire()
+    const seat = (provider: 'claude' | 'codex' | 'gemini') =>
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the fallback reads only these record fields.
+      ({ sessionId: 'bot-group-member-room', provider }) as AgentSessionRecord
+    const move = async (to: 'codex' | 'gemini', from: string, id: string, turn: string) => {
+      wiring.usageLimitProviderFallback.begin(
+        seat('claude').sessionId,
+        { agent: to },
+        id,
+        undefined,
+        turn
+      )
+      await wiring.onProviderSwitched(seat(to), from, undefined, undefined, id)
+    }
+    await move('codex', 'claude', 'move-1', 'turn-1')
+    await move('gemini', 'codex', 'move-2', 'turn-2')
+    const restarted = wire().usageLimitProviderFallback
+    expect(restarted.movedOn?.(seat('gemini'), 'turn-1')).toBe('move-1')
+    expect(restarted.movedOn?.(seat('gemini'), 'turn-2')).toBe('move-2')
+    expect(restarted.movedOn?.(seat('gemini'), 'turn-3')).toBeUndefined()
+  })
+
+  it('moves a run on an agent its automation pins only when the automation opts in', () => {
+    const bot = botOf()
+    const pinned: AutomationBotTarget = {
+      botId: 'bot-1',
+      runsIn: 'new',
+      resultsTo: 'chat',
+      agentSetup: { agent: 'grok' }
+    }
+    let target: AutomationBotTarget | undefined = pinned
+    const { candidates } = createBotAgentFallback({
+      botOfRecord: () => bot,
+      bots: { update: async () => bot, agentChanges: () => 0 },
+      automationTargetOf: (sessionId) => (sessionId === 'owner-home' ? target : undefined)
+    }).fallback
+    const runOn = (provider: AgentSessionRecord['provider']): AgentSessionRecord => ({
+      ...homeRecord('claude'),
+      provider
+    })
+    expect(candidates(runOn('grok'))).toEqual([])
+    expect(candidates(runOn('codex'))).toEqual([])
+    target = { ...pinned, useBotFallback: true }
+    expect(candidates(runOn('grok'))).toEqual(named('codex', 'gemini'))
+    expect(candidates(runOn('codex'))).toEqual(named('gemini'))
+    // A pin already in the bot's order moves on from there, never back to an earlier agent.
+    target = { ...pinned, agentSetup: { agent: 'gemini' }, useBotFallback: true }
+    expect(candidates(runOn('gemini'))).toEqual([])
+    // So does a pinned model that is also the host's default one.
+    const claudeBot = makeTestBot({
+      ...bot,
+      fallbackMode: 'own',
+      fallbackAgents: ['codex', 'claude', 'gemini'],
+      fallbackEntries: [{ agent: 'codex' }, { agent: 'claude', model: 'opus' }, { agent: 'gemini' }]
+    })
+    const onDefault = createBotAgentFallback({
+      botOfRecord: () => claudeBot,
+      bots: { update: async () => claudeBot, agentChanges: () => 0 },
+      getSettings: () => ({ agentLaunchChoices: { claude: { model: 'opus' } } }),
+      automationTargetOf: () => ({
+        ...pinned,
+        agentSetup: { agent: 'claude', launch: { model: 'opus' } },
+        useBotFallback: true
+      })
+    }).fallback
+    expect(onDefault.candidates({ ...homeRecord('claude'), options: { model: 'opus' } })).toEqual(
+      named('gemini')
+    )
+    // Its automation deleted mid-run: only a run on the bot's own agent still moves.
+    const deleted = createBotAgentFallback({
+      botOfRecord: () => bot,
+      bots: { update: async () => bot, agentChanges: () => 0 },
+      automationTargetOf: () => 'deleted'
+    }).fallback
+    expect(deleted.candidates(runOn('grok'))).toEqual([])
+    expect(deleted.candidates(runOn('claude'))).toEqual(named('codex', 'gemini'))
+    // A run on the bot's own agent follows the bot's list whatever the flag says.
+    target = { botId: 'bot-1', runsIn: 'new', resultsTo: 'chat' }
+    expect(candidates(runOn('claude'))).toEqual(named('codex', 'gemini'))
   })
 })

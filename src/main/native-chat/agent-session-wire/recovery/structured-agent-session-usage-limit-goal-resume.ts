@@ -47,6 +47,8 @@ export function usageLimitContinueHostCalls(
   | 'canSwitchTo'
   | 'distroAsleep'
   | 'moveRefused'
+  | 'moveTaken'
+  | 'moveSubmitted'
 > {
   return {
     distroAsleep: async (id) =>
@@ -65,6 +67,24 @@ export function usageLimitContinueHostCalls(
         )
       } catch {
         return false
+      }
+    },
+    moveTaken: async (id, clientMessageId) => {
+      try {
+        const submission = await (
+          await host.conversation(id)
+        ).journal.reads.submission(clientMessageId)
+        return submission?.dispatchState === 'accepted'
+      } catch {
+        return false
+      }
+    },
+    moveSubmitted: async (id, clientMessageId) => {
+      try {
+        const { journal } = await host.conversation(id)
+        return (await journal.reads.submission(clientMessageId)) !== undefined
+      } catch {
+        return true
       }
     },
     readUnresponsiveCut: async (id, target) =>

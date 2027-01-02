@@ -15,9 +15,13 @@ import {
 } from './structured-agent-session-usage-limit-launch-budget'
 import {
   sendUsageLimitProviderFallback,
-  UsageLimitProviderFallbackRunner,
-  type UsageLimitFallbackAttempt
+  UsageLimitProviderFallbackRunner
 } from './structured-agent-session-usage-limit-fallback'
+import {
+  FALLBACK_RETRY_MS,
+  UsageLimitFallbackMoves,
+  type UsageLimitFallbackAttempt
+} from './structured-agent-session-usage-limit-fallback-move-of'
 
 const RESET_AT = 1_800_000_000_000
 
@@ -47,6 +51,7 @@ function harness(initialOrder: Step[], unavailable: StructuredAgentId[] = []) {
   let current: HostUsageLimitCut | null = limited
   let currentRecord = record
   let asleep = false
+  let clock = RESET_AT - 500
   const deps = {
     sessions: new Map(),
     readLoadedCut: async () => current,
@@ -86,7 +91,7 @@ function harness(initialOrder: Step[], unavailable: StructuredAgentId[] = []) {
       return { ok: true }
     },
     publish: () => {},
-    now: () => RESET_AT - 500
+    now: () => clock
   } as unknown as UsageLimitContinueDeps
   const cold = {
     has: () => true,
@@ -106,9 +111,13 @@ function harness(initialOrder: Step[], unavailable: StructuredAgentId[] = []) {
     setCut: (cut: HostUsageLimitCut | null) => (current = cut),
     setRecord: (next: AgentSessionRecord) => (currentRecord = next),
     setAsleep: (next: boolean) => (asleep = next),
-    setOrder: (next: Step[]) => (order = next)
+    setOrder: (next: Step[]) => (order = next),
+    advance: (ms: number) => (clock += ms)
   }
 }
+
+const runnerOf = ({ deps, cold }: ReturnType<typeof harness>, told?: () => void) =>
+  new UsageLimitProviderFallbackRunner(deps, cold, (_id, read) => read, new Map(), told)
 
 /** Sends through the admission guard after `meanwhile`, refusing only when the guard supersedes it. */
 function admitAfter(rig: ReturnType<typeof harness>, meanwhile: () => void) {
@@ -161,6 +170,29 @@ describe('usage-limit provider fallback', () => {
       options: { model: 'sonnet' }
     })
     expect(onOpus.events).toEqual(['begin chat-1 claude:sonnet'])
+  })
+
+  it('notes a same-agent move before the moved model is saved', async () => {
+    const rig = harness([{ agent: 'claude', model: 'opus' }])
+    const moves = new UsageLimitFallbackMoves()
+    let seenWhileSaving: string | undefined
+    Object.assign(rig.deps.host.store, {
+      replaceSessionOptions: async () => {
+        seenWhileSaving = moves.sentFor('chat-1', 'turn-1')?.clientMessageId
+        return record
+      }
+    })
+    const outcome = await sendUsageLimitProviderFallback({
+      deps: rig.deps,
+      cold: rig.cold,
+      attempts: rig.attempts,
+      id: 'chat-1',
+      cut: limited,
+      moves
+    })
+    expect(outcome).toBe('sent')
+    const sent = rig.sends[0] as { envelope: { clientOperationId: string } }
+    expect(seenWhileSaving).toBe(sent.envelope.clientOperationId)
   })
 
   it('resumes the goal the limit stopped once the move is accepted', async () => {
@@ -294,6 +326,33 @@ describe('usage-limit provider fallback', () => {
     expect(admitted).toEqual([true])
   })
 
+  it('keeps a move whose admission read failed unsent and retryable', async () => {
+    const rig = harness(['codex'])
+    const read = rig.cold.read
+    ;(rig.cold as { read: unknown }).read = async () => {
+      throw new Error('read failed')
+    }
+    const sentAgents: unknown[] = []
+    ;(rig.deps as { send: unknown }).send = async (params: {
+      beforeRun?: () => Promise<void>
+      targetSelection?: { agent?: string }
+    }) => {
+      await params.beforeRun!()
+      sentAgents.push(params.targetSelection?.agent)
+      return { ok: true }
+    }
+    await rig.move()
+    expect(rig.attempts.get('chat-1')).toMatchObject({ count: 1 })
+    expect(rig.attempts.get('chat-1')?.sent).toBeUndefined()
+    expect(rig.events).toEqual(['begin chat-1 codex', 'abort chat-1'])
+    expect(sentAgents).toEqual([])
+
+    ;(rig.cold as { read: unknown }).read = read
+    rig.advance(FALLBACK_RETRY_MS + 1)
+    expect(await rig.move()).toBe('sent')
+    expect(sentAgents).toEqual(['codex'])
+  })
+
   it('takes a restart slot for the new agent even while the old one is live', async () => {
     const rig = harness(['codex'])
     Object.assign(rig.deps, { agentBusy: () => true, hasLiveAgent: () => true })
@@ -387,20 +446,29 @@ describe('usage-limit provider fallback', () => {
     ])
   })
 
-  it('hands the cut back once every listed agent refused, without starting the list over', async () => {
+  it('hands the cut back once every listed agent refused, without starting the list over, and tells who waits', async () => {
     const rig = harness(['codex'])
-    let now = RESET_AT
-    ;(rig.deps as { now: () => number }).now = () => now
-    ;(rig.deps as { send: unknown }).send = async (params: Record<string, unknown>) => {
-      rig.sends.push(params)
-      return { ok: false, refusal: { details: { reason: 'pickUnavailable' } } }
+    let whileSending: unknown
+    const send = vi.fn(async () => {
+      rig.setCut(null)
+      whileSending = await runner.moveOf('chat-1', 'turn-1')
+      rig.setCut(limited)
+      return { ok: false, refusal: { details: { reason: 'no' } } }
+    })
+    Object.assign(rig.deps, { send, sessions: new Map([['chat-1', {}]]) })
+    const told = vi.fn()
+    const runner = runnerOf(rig, told)
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({ kind: 'due' })
+    expect(await runner.remaining(['chat-1'])).toEqual([])
+    expect(whileSending).toEqual({ kind: 'due' })
+    expect(told).not.toHaveBeenCalled()
+    for (let pass = 0; pass < 2; pass += 1) {
+      rig.advance(FALLBACK_RETRY_MS + 1_000)
+      expect(await runner.remaining(['chat-1'])).toEqual(['chat-1'])
     }
-    expect(await rig.move()).toBe('waiting')
-    now += 61_000
-    expect(await rig.move()).toBe('none')
-    now += 61_000
-    expect(await rig.move()).toBe('none')
-    expect(rig.sends).toHaveLength(1)
+    expect(told.mock.calls).toEqual([['chat-1']])
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({ kind: 'none' })
+    expect(send).toHaveBeenCalledTimes(1)
   })
 
   it('keeps retrying an unresponsive chat after a retry whose read failed', async () => {
@@ -424,12 +492,7 @@ describe('usage-limit provider fallback', () => {
             : { ok: true }
         }
       })
-      const runner = new UsageLimitProviderFallbackRunner(
-        rig.deps,
-        rig.cold,
-        (_id, read) => read,
-        new Map()
-      )
+      const runner = runnerOf(rig)
       expect(await runner.moveUnresponsive('chat-1')).toBe('waiting')
       await vi.advanceTimersByTimeAsync(60_000)
       expect(rig.sends).toHaveLength(1)
@@ -441,6 +504,193 @@ describe('usage-limit provider fallback', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('tries a failed chat’s same-agent move again when its send was never made, and keeps its run waiting', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: RESET_AT - 500 })
+    try {
+      const rig = harness([{ agent: 'claude', model: 'sonnet' }])
+      rig.setCut(null)
+      let taken = false
+      Object.assign(rig.deps, {
+        now: () => Date.now(),
+        readUnresponsiveCut: async () => limited,
+        moveSubmitted: async () => false,
+        moveTaken: async () => taken,
+        send: async (params: Record<string, unknown>) => {
+          rig.sends.push(params)
+          if (rig.sends.length === 1) {
+            throw new Error('fault before commit')
+          }
+          taken = true
+          return { ok: true }
+        }
+      })
+      const runner = runnerOf(rig)
+      expect(await runner.moveUnresponsive('chat-1')).toBe('waiting')
+      expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({ kind: 'due' })
+      expect(await runner.moveOf('chat-1', 'another-turn')).toEqual({ kind: 'none' })
+      await vi.advanceTimersByTimeAsync(FALLBACK_RETRY_MS)
+      expect(rig.sends).toHaveLength(2)
+      expect(runner.isMovingUnresponsive('chat-1')).toBe(false)
+      expect(await runner.moveOf('chat-1', 'turn-1')).toMatchObject({ kind: 'moved' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a run on its turn until the move switches, and lets it follow the replacement of a refused switch', async () => {
+    const rig = harness(['codex', 'gemini'])
+    const refusedSends = new Set<string>()
+    Object.assign(rig.deps, {
+      moveRefused: async (_id: string, clientMessageId: string) => refusedSends.has(clientMessageId)
+    })
+    const runner = runnerOf(rig)
+    const sendIds = () =>
+      rig.sends.map((send) => (send as { envelope: { clientOperationId: string } }).envelope)
+    await runner.remaining(['chat-1'])
+    const [first] = sendIds()
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({ kind: 'due' })
+    refusedSends.add(first!.clientOperationId)
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({ kind: 'due' })
+    rig.advance(FALLBACK_RETRY_MS)
+    await runner.remaining(['chat-1'])
+    expect(rig.events).toEqual(['begin chat-1 codex', 'begin chat-1 gemini'])
+    const [, second] = sendIds()
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({ kind: 'due' })
+    rig.setRecord({ ...record, provider: 'gemini' } as AgentSessionRecord)
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({
+      kind: 'moved',
+      clientMessageId: second!.clientOperationId
+    })
+  })
+
+  it('follows a move whose agent took its send though the chat moved past that agent since', async () => {
+    const rig = harness(['codex', 'gemini'])
+    const taken = new Set<string>()
+    Object.assign(rig.deps, {
+      moveTaken: async (_id: string, clientMessageId: string) => taken.has(clientMessageId)
+    })
+    const runner = runnerOf(rig)
+    await runner.remaining(['chat-1'])
+    const sent = (rig.sends[0] as { envelope: { clientOperationId: string } }).envelope
+    // Codex took the move and then moved the chat on to gemini before the run read again.
+    taken.add(sent.clientOperationId)
+    rig.setRecord({ ...record, provider: 'gemini' } as AgentSessionRecord)
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({
+      kind: 'moved',
+      clientMessageId: sent.clientOperationId
+    })
+  })
+
+  it('follows a move a restart forgot, by the move its bot recorded, unless that was refused', async () => {
+    const rig = harness(['codex', 'gemini'])
+    Object.assign(rig.deps.host.usageLimitProviderFallback!, {
+      movedOn: (_record: AgentSessionRecord, turnItemId: string) =>
+        turnItemId === 'turn-1' ? 'move-1' : undefined
+    })
+    // A fresh runner, as after a restart, while the chat runs the fallback agent's own turn.
+    const runner = runnerOf(rig)
+    rig.setRecord({ ...record, provider: 'codex' } as AgentSessionRecord)
+    rig.setCut({ ...limited, turnItemId: 'turn-2' })
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({
+      kind: 'moved',
+      clientMessageId: 'move-1'
+    })
+    rig.setCut(limited)
+    Object.assign(rig.deps, { moveRefused: async (_id: string, sent: string) => sent === 'move-1' })
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({ kind: 'due' })
+  })
+
+  it.each([
+    ['waits for a move whose send threw after it was made', true, 'due'],
+    ['waits for the next try when the send that threw was never made', false, 'due']
+  ] as const)('a run %s', async (_name, submitted, kind) => {
+    const rig = harness(['codex'])
+    Object.assign(rig.deps, {
+      send: async () => {
+        throw new Error('fault after commit')
+      },
+      moveSubmitted: async () => submitted
+    })
+    const runner = new UsageLimitProviderFallbackRunner(
+      rig.deps,
+      rig.cold,
+      (_id, read) => read,
+      new Map()
+    )
+    await runner.remaining(['chat-1'])
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({ kind })
+  })
+
+  it('tries a send that was never made again, and hands the chat back once its tries are spent', async () => {
+    const rig = harness(['codex'])
+    let sends = 0
+    Object.assign(rig.deps, {
+      send: async () => {
+        sends += 1
+        throw new Error('fault before commit')
+      },
+      moveSubmitted: async () => false
+    })
+    const runner = new UsageLimitProviderFallbackRunner(
+      rig.deps,
+      rig.cold,
+      (_id, read) => read,
+      new Map()
+    )
+    for (const tries of [1, 2, 3]) {
+      expect(await runner.remaining(['chat-1'])).toEqual([])
+      expect(sends).toBe(tries)
+      rig.advance(FALLBACK_RETRY_MS)
+    }
+    expect(await runner.remaining(['chat-1'])).toEqual(['chat-1'])
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({ kind: 'none' })
+    expect(sends).toBe(3)
+  })
+
+  it('follows a same-agent move only once its agent took the send', async () => {
+    const rig = harness([{ agent: 'claude', model: 'sonnet' }])
+    let taken = false
+    Object.assign(rig.deps, { moveTaken: async () => taken })
+    const runner = new UsageLimitProviderFallbackRunner(
+      rig.deps,
+      rig.cold,
+      (_id, read) => read,
+      new Map()
+    )
+    await runner.remaining(['chat-1'])
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({ kind: 'due' })
+    taken = true
+    expect(await runner.moveOf('chat-1', 'turn-1')).toMatchObject({ kind: 'moved' })
+  })
+
+  it('tells a run no move comes when the only entry is the model its limited turn ran', async () => {
+    const rig = harness([{ agent: 'claude', model: 'opus' }])
+    const runner = new UsageLimitProviderFallbackRunner(
+      rig.deps,
+      rig.cold,
+      (_id, read) => read,
+      new Map()
+    )
+    rig.setCut({ ...limited, model: 'opus' })
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({ kind: 'none' })
+  })
+
+  it.each([
+    ['', 'codex' as const],
+    [' of the same agent', { agent: 'claude' as const, model: 'sonnet' }]
+  ])('ends a run on its limit once the last fallback move%s is refused', async (_name, step) => {
+    const rig = harness([step])
+    Object.assign(rig.deps, { moveRefused: async () => true })
+    const runner = new UsageLimitProviderFallbackRunner(
+      rig.deps,
+      rig.cold,
+      (_id, read) => read,
+      new Map()
+    )
+    await runner.remaining(['chat-1'])
+    expect(await runner.moveOf('chat-1', 'turn-1')).toEqual({ kind: 'none' })
   })
 
   it('hands the sweep only the chats whose limit did not move them', async () => {
@@ -589,4 +839,14 @@ describe('usage-limit provider fallback', () => {
     releaseSecond()
     expect(restarts.has('chat-1')).toBe(false)
   })
+})
+
+it('keeps an earlier move of a chat that moved again, so a run on that turn still follows it', () => {
+  const moves = new UsageLimitFallbackMoves()
+  const sent = (clientMessageId: string) => ({ clientMessageId, entry: 'codex', agent: 'codex' })
+  moves.note('chat', 'turn-a', sent('move-a'))
+  moves.note('chat', 'turn-b', sent('move-b'))
+  expect(moves.sentFor('chat', 'turn-a')?.clientMessageId).toBe('move-a')
+  expect(moves.sentFor('chat', 'turn-b')?.clientMessageId).toBe('move-b')
+  expect(moves.sentFor('other', 'turn-a')).toBeUndefined()
 })

@@ -277,7 +277,8 @@ export class AutomationService {
       claudeChatTurn: result.claudeChatTurn,
       turnEndedAt,
       claudeUsage: this.opts.claudeUsage ?? null,
-      codexUsage: this.opts.codexUsage ?? null
+      codexUsage: this.opts.codexUsage ?? null,
+      changedAgent: result.changedAgent
     })
   }
 

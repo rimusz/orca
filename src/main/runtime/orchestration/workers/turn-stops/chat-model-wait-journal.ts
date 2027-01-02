@@ -17,7 +17,8 @@ export type ChatModelWaitJournal = {
       items: readonly AgentJournalRenderItem[] | null,
       removedIds?: readonly string[]
     ) => void,
-    onSeed: (state: 'ready' | 'ended') => void,
+    /** `incomplete`: the running tools could not be read, so none running is unproven. */
+    onSeed: (state: 'ready' | 'ended' | 'incomplete') => void,
     /** `any`: seeds running tools of every agent and scope, not only the root turn's own. */
     tools?: 'root' | 'any'
   ) => () => void
@@ -37,6 +38,8 @@ export const hostJournal: ChatModelWaitJournal = {
     const warn = (error: unknown) =>
       console.warn('[orchestration] chat model-wait watch failed', sessionId, error)
     let seed: JournalSeed | undefined
+    // Tools of any agent outlive a turn, so a failed scan of them stays owed past a new turn.
+    let scanOwed = false
     const start = async (journal: SqlAgentSessionJournal): Promise<void> => {
       const current: JournalSeed = { abort: new AbortController(), changed: new Set() }
       seed = current
@@ -84,12 +87,14 @@ export const hostJournal: ChatModelWaitJournal = {
           }
         }
         if (!signal.aborted) {
+          scanOwed = false
           onSeed('ready')
         }
       } catch (error) {
         if (!signal.aborted) {
           warn(error)
-          onSeed('ready')
+          scanOwed = tools === 'any'
+          onSeed('incomplete')
         }
       } finally {
         if (seed === current) {
@@ -146,8 +151,10 @@ export const hostJournal: ChatModelWaitJournal = {
           if (items.length || removedItemIds?.length) {
             onItems(items, removedItemIds)
           }
-          if (restartsSeed) {
+          if (restartsSeed && !scanOwed) {
             onSeed('ready')
+          } else if (restartsSeed && journal) {
+            void start(journal)
           }
         }
       },

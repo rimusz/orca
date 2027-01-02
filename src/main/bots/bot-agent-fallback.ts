@@ -1,9 +1,18 @@
 // Moves a bot's chat to its next fallback agent when its current one hits a usage limit or stops answering.
 import type { Bot, BotLastFallback } from '#shared/bot-types'
-import type { BotFallbackHold } from '#shared/bots/core/bot-record-schemas'
 import { isBuiltInBotAgent } from '#shared/bots/core/bot-agents'
-import { remainingBotFallbackEntries } from '#shared/bots/bot-fallback-agents'
+import {
+  BOT_MAX_FALLBACK_HOLD_MOVES,
+  type BotFallbackHold
+} from '#shared/bots/core/bot-record-schemas'
+import {
+  effectiveBotFallbackEntries,
+  remainingBotFallbackEntries
+} from '#shared/bots/bot-fallback-agents'
 import { botFallbackHoldState, withFallbackHold } from '#shared/bots/fallback/bot-fallback-holds'
+import { botAutomationSetup, botOnSetup } from '#shared/bots/settings/bot-agent-setup'
+import { fallbackOrderIndex } from '#shared/bots/fallback/fallback-agent-entries'
+import type { AutomationBotTarget } from '#shared/automation-bot-target'
 import type { SharedFallbackAgentsSettings } from '#shared/bots/fallback/shared-fallback-agents'
 import type { AgentSessionRecord } from '#shared/agent-session/lifecycle/agent-session-record'
 import type {
@@ -14,7 +23,7 @@ import type {
 import type { BotController } from './core/bot-controller'
 import type { BotLookAroundStore } from './look-around/bot-look-around-store'
 import { botEffectiveLaunchOptions } from './chats/bot-start-options'
-import type { UsageLimitFallbackOutcome } from '../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback'
+import type { UsageLimitFallbackOutcome } from '../native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-fallback-move-of'
 import type { StructuredAgentSessionRequestFailure } from '../native-chat/agent-session-wire/observations/structured-agent-session-request-failures'
 import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 
@@ -25,6 +34,9 @@ export type BotAgentFallbackDeps = {
   lookAround?: Pick<BotLookAroundStore, 'botOfLook' | 'botOfTidyUp'>
   /** A chat started as a worker follows the worker list, never its bot's. */
   isWorker?: (sessionId: string) => boolean
+  /** The bot target of the automation whose run started the chat, if one did; 'deleted' when that
+   *  automation is gone, so its pin and opt-in are unknown. */
+  automationTargetOf?: (sessionId: string) => AutomationBotTarget | 'deleted' | undefined
   /** The host's settings, for the shared list a bot in `shared` mode follows. */
   getSettings?: () => SharedFallbackAgentsSettings & Parameters<typeof botEffectiveLaunchOptions>[0]
   /** Whether a chat was deleted for good, so its hold can go; absent, none counts as deleted. */
@@ -38,6 +50,23 @@ type PendingMove = {
   sessionId: string
   to: UsageLimitFallbackEntry
   from?: UsageLimitFallbackFrom
+  clientMessageId: string
+  turnItemId?: string
+}
+
+/** The chat's saved move, also one its owner released since: a run still follows it. */
+const savedHold = (bot: Pick<Bot, 'fallbackHolds'>, sessionId: string) =>
+  bot.fallbackHolds?.find((hold) => hold.sessionId === sessionId)
+
+const withSavedMoves = (hold: BotFallbackHold, saved?: BotFallbackHold): BotFallbackHold => {
+  const own = hold.moves ?? []
+  const moves = [
+    ...(saved?.moves ?? []).filter(
+      (kept) => !own.some((move) => move.turnItemId === kept.turnItemId)
+    ),
+    ...own
+  ].slice(-BOT_MAX_FALLBACK_HOLD_MOVES)
+  return { ...hold, ...(moves.length ? { moves } : {}) }
 }
 
 export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
@@ -98,10 +127,14 @@ export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
         }
       : undefined
     // Saved on the bot, so default-follow leaves the chat where it moved after a restart too.
+    const moved = unsaved.get(sessionId)?.hold.moves ?? []
+    const moves = move.turnItemId
+      ? [...moved, { turnItemId: move.turnItemId, clientMessageId: move.clientMessageId }]
+      : moved
     unsaved.set(sessionId, {
       botId: bot.id,
       agentChanges: deps.bots.agentChanges(bot.id),
-      hold: { sessionId, botAgent: bot.agent, to }
+      hold: { sessionId, botAgent: bot.agent, to, ...(moves.length ? { moves } : {}) }
     })
     const written = new Map<string, unknown>()
     await deps.bots.update(bot.id, (current) => {
@@ -110,7 +143,12 @@ export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
       for (const [id, entry] of unsaved) {
         const hold = unsavedHold(current, id)
         if (hold) {
-          holds = withFallbackHold(holds, hold, deps.chatDeleted, deps.chatAgent)
+          holds = withFallbackHold(
+            holds,
+            withSavedMoves(hold, savedHold(current, id)),
+            deps.chatDeleted,
+            deps.chatAgent
+          )
           written.set(id, entry)
         }
       }
@@ -138,28 +176,76 @@ export function createBotAgentFallback(deps: BotAgentFallbackDeps) {
       holdState(bot, session.sessionId, session.provider) === undefined
     )
   }
+  /** The bot a chat's fallback order starts from: a run on an agent its automation pins starts from
+   *  that agent, and moves only when the automation opts in, since a person picked that agent.
+   *  `pinnedModel`: the automation names the model too, so the run is never on a default. */
+  const followed = (
+    bot: Bot,
+    session: AgentSessionRecord
+  ): { bot: Bot; pinnedModel?: true } | null => {
+    const target = deps.automationTargetOf?.(session.sessionId)
+    if (target === 'deleted') {
+      // Only a run on the bot's own agent is surely unpinned; any other may lack the opt-in.
+      return session.provider === bot.agent ? { bot } : null
+    }
+    const setup = target?.botId === bot.id ? botAutomationSetup(target, bot) : null
+    if (!setup?.own) {
+      return { bot }
+    }
+    if (target?.useBotFallback !== true) {
+      return null
+    }
+    // A pinned agent already in the bot's order moves on from where it sits there, never back.
+    const order = [
+      { agent: bot.agent, ...(bot.launch?.model ? { model: bot.launch.model } : {}) },
+      ...effectiveBotFallbackEntries(bot, deps.getSettings?.())
+    ]
+    const pinned = { agent: setup.agent, model: setup.launch?.model }
+    return {
+      bot: fallbackOrderIndex(order, pinned) === -1 ? botOnSetup(bot, setup) : bot,
+      ...(pinned.model === undefined ? {} : { pinnedModel: true as const })
+    }
+  }
   const fallback: UsageLimitProviderFallback = {
     candidates: (session) => {
-      const bot = deps.botOfRecord(session)
-      return !bot ||
-        bot.paused ||
+      const owner = deps.botOfRecord(session)
+      const from = owner && followed(owner, session)
+      return !from ||
+        from.bot.paused ||
         deps.isWorker?.(session.sessionId) ||
         deps.lookAround?.botOfLook(session.sessionId) ||
         deps.lookAround?.botOfTidyUp(session.sessionId)
         ? []
         : remainingBotFallbackEntries(
-            bot,
+            from.bot,
             {
               agent: session.provider,
               model: session.options?.model,
               effort: session.options?.effort
             },
             deps.getSettings?.(),
-            onPrimaryDefault(bot, session)
+            from.pinnedModel !== true && onPrimaryDefault(from.bot, session)
           )
     },
-    begin: (sessionId, to, clientMessageId, from) => {
-      pending.set(clientMessageId, { sessionId, to, ...(from ? { from } : {}) })
+    begin: (sessionId, to, clientMessageId, from, turnItemId) => {
+      pending.set(clientMessageId, {
+        sessionId,
+        to,
+        clientMessageId,
+        ...(from ? { from } : {}),
+        ...(turnItemId ? { turnItemId } : {})
+      })
+    },
+    movedOn: (session, turnItemId) => {
+      const bot = deps.botOfRecord(session)
+      if (!bot) {
+        return undefined
+      }
+      const sentFor = (hold?: BotFallbackHold) =>
+        hold?.moves?.findLast((move) => move.turnItemId === turnItemId)?.clientMessageId
+      return (
+        sentFor(unsavedHold(bot, session.sessionId)) ?? sentFor(savedHold(bot, session.sessionId))
+      )
     },
     sent: (session, clientMessageId) => {
       const move = pending.get(clientMessageId)

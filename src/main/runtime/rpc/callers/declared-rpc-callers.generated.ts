@@ -1221,6 +1221,7 @@ export const DECLARED_RPC_CALLERS: Readonly<Record<string, RpcMethodCallers>> = 
   'orchestration.federationRetain': CALLERS_0,
   'orchestration.federationShow': CALLERS_0,
   'orchestration.federationStop': CALLERS_0,
+  'orchestration.federationWorkerUsage': CALLERS_0,
   'orchestration.gateCreate': CALLERS_0,
   'orchestration.gateList': CALLERS_0,
   'orchestration.gateResolve': CALLERS_0,
